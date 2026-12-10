@@ -509,9 +509,8 @@ func deriveManifest(composeBytes, configBytes []byte, repoDir, id string, av *ap
 	// x-daemonless `type: stack`, which is dbuild's "this repo builds no image"
 	// flag (immich) and must not be set on an image repo that happens to
 	// ship a sidecar.
-	// A one-service compose with an example.env is still a single image
-	// (vikunja ships one for its database choice): the image path keeps its
-	// version picker, which the stack path has no variants for.
+	// A one-service compose with an example.env still takes the single-image
+	// variabilizing path below (vikunja ships one for its database choice).
 	if meta.XDaemonless.Type == "stack" || (len(meta.Services) > 1 && fileExists(filepath.Join(repoDir, "example.env"))) {
 		return deriveStackManifest(composeBytes, meta.XDaemonless, cfg, repoDir, id, av)
 	}
