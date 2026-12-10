@@ -590,3 +590,130 @@ services:
 		t.Errorf("stack GIVEN_AUTHKEY = %+v, want optional secret with generate: false", v)
 	}
 }
+
+// An image repo (`type != "stack"`) that bundles a backing sidecar alongside
+// an example.env stays a `service` with its own build variants (and normalizes
+// a legacy `${APP_TAG}` placeholder on its own image so the wizard offers one
+// version picker), while a `type: stack` repo keeps `class: "stack"` with no
+// top-level variants and preserves per-component `image_tag` variables.
+func TestPrimaryImageWithSidecarsKeepsVariants(t *testing.T) {
+	repos := t.TempDir()
+	appDir := filepath.Join(repos, "board")
+	_ = os.MkdirAll(filepath.Join(appDir, ".daemonless"), 0o755)
+
+	compose := `name: board
+x-daemonless:
+  title: Board
+  name_env:
+    HOST_ALLOWLIST: "{names}"
+  networking:
+    board: default
+    "*": private
+  hostnames:
+    postgres: POSTGRES_HOST
+services:
+  postgres:
+    image: ghcr.io/daemonless/postgres:18
+    environment:
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+    volumes:
+      - ${DB_DATA_LOCATION}:/var/lib/postgresql/data
+  board:
+    image: ghcr.io/daemonless/board:${BOARD_TAG:-latest}
+    environment:
+      - POSTGRES_HOST=${POSTGRES_HOST:-127.0.0.1}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+    volumes:
+      - ${BOARD_CONFIG_PATH}:/config
+`
+	cfg := `build:
+  architectures: [amd64, arm64]
+  variants:
+    - tag: latest
+      default: true
+    - tag: pkg
+`
+	sbom := `{"image":"board","tags":{"latest":{"app_version":"2.4.0"},"pkg":{"app_version":"2.3.1"}}}`
+	_ = os.WriteFile(filepath.Join(appDir, "compose.yaml"), []byte(compose), 0o644)
+	_ = os.WriteFile(filepath.Join(appDir, ".daemonless", "config.yaml"), []byte(cfg), 0o644)
+	_ = os.WriteFile(filepath.Join(appDir, "example.env"), []byte("BOARD_CONFIG_PATH=/containers/board/config\nDB_DATA_LOCATION=/containers/board/db\nPOSTGRES_PASSWORD=board\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(appDir, "sbom.json"), []byte(sbom), 0o644)
+	_ = os.WriteFile(filepath.Join(appDir, "Containerfile.linux"), []byte("FROM alpine\n"), 0o644)
+
+	d, err := deriveManifest([]byte(compose), []byte(cfg), appDir, "board", nil)
+	if err != nil {
+		t.Fatalf("derive image with sidecar: %v", err)
+	}
+	e := catalogEntryFor(d, "board")
+	if e.Class != "service" {
+		t.Fatalf("class = %q, want service", e.Class)
+	}
+	if e.Image != "ghcr.io/daemonless/board" {
+		t.Errorf("image = %q, want ghcr.io/daemonless/board (not first-listed postgres)", e.Image)
+	}
+	if e.Version != "2.4.0" {
+		t.Errorf("version = %q, want 2.4.0", e.Version)
+	}
+	if len(e.Variants) != 2 || e.Variants[0].ID != "latest" || e.Variants[0].Image != "ghcr.io/daemonless/board:latest" || e.Variants[0].Version != "2.4.0" || !e.Variants[0].Default || e.Variants[1].ID != "pkg" || e.Variants[1].Version != "2.3.1" {
+		t.Errorf("variants = %+v, want [latest@2.4.0 (default), pkg@2.3.1]", e.Variants)
+	}
+	if strings.Join(e.OS, ",") != "freebsd,linux" {
+		t.Errorf("os = %v, want [freebsd linux]", e.OS)
+	}
+	for _, v := range d.xf.Variables {
+		if v.Name == "BOARD_TAG" {
+			t.Errorf("BOARD_TAG should be replaced by top-level variants, still present: %+v", v)
+		}
+	}
+	for _, want := range []string{
+		"image: ghcr.io/daemonless/board:latest",
+		"image: ghcr.io/daemonless/postgres:18",
+		"class: service",
+		"variants:",
+		"name_env:",
+		"only_for_archs:",
+	} {
+		if !strings.Contains(d.manifestYAML, want) {
+			t.Errorf("manifest missing %q:\n%s", want, d.manifestYAML)
+		}
+	}
+	for _, unwanted := range []string{"BOARD_TAG", "2.4.0", "2.3.1"} {
+		if strings.Contains(d.manifestYAML, unwanted) {
+			t.Errorf("manifest should not contain %q:\n%s", unwanted, d.manifestYAML)
+		}
+	}
+
+	// A pure multi-repo stack (`type: stack`) stays `class: stack` with no
+	// top-level variants and keeps its per-component image_tag variables.
+	stackDir := filepath.Join(repos, "suite")
+	_ = os.MkdirAll(stackDir, 0o755)
+	stackCompose := `name: suite
+x-daemonless:
+  title: Suite
+  type: stack
+services:
+  server:
+    image: ghcr.io/daemonless/suite-server:${SUITE_TAG:-latest}
+  db:
+    image: ghcr.io/daemonless/postgres:18
+`
+	_ = os.WriteFile(filepath.Join(stackDir, "compose.yaml"), []byte(stackCompose), 0o644)
+	_ = os.WriteFile(filepath.Join(stackDir, "example.env"), []byte(""), 0o644)
+	sd, err := deriveManifest([]byte(stackCompose), nil, stackDir, "suite", nil)
+	if err != nil {
+		t.Fatalf("derive stack: %v", err)
+	}
+	se := catalogEntryFor(sd, "suite")
+	if se.Class != "stack" || len(se.Variants) != 0 {
+		t.Errorf("type: stack entry = (class=%q, variants=%+v), want stack with 0 variants", se.Class, se.Variants)
+	}
+	hasTagVar := false
+	for _, v := range sd.xf.Variables {
+		if v.Name == "SUITE_TAG" && v.Type == "image_tag" {
+			hasTagVar = true
+		}
+	}
+	if !hasTagVar {
+		t.Errorf("type: stack lost SUITE_TAG image_tag variable: %+v", sd.xf.Variables)
+	}
+}

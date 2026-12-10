@@ -17,16 +17,21 @@ var varRefRe = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}`
 // "ghcr.io/x/app:${APP_TAG}" or "...:${APP_TAG:-latest}".
 var imageTagVarRe = regexp.MustCompile(`^([^$\s]+):\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-[^}]*)?\}$`)
 
-// deriveStackManifest handles authored multi-service composes (x-daemonless
-// type: stack). Unlike single-image apps, these are already hand-variabilized
-// with ${VARS} and an example.env -- so the compose passes through UNTOUCHED
-// (minus x-daemonless) and the variables are collected, not invented:
+// deriveStackManifest handles authored multi-service composes: pure multi-repo
+// stacks (`x-daemonless.type: stack`) and image repos that bundle backing
+// sidecars alongside an `example.env`. Unlike single-service composes, these
+// are already variabilized with ${VARS} and an example.env -- so the compose
+// passes through untouched (minus x-daemonless) and variables are collected,
+// not invented:
 //   - default: inline ${VAR:-def} wins, else the (uncommented) example.env value
 //   - label:   x-daemonless docs.env, when present
 //   - type:    secret by name; path when the var is a volume's host side; else string
 //
-// No variants/train picker: a stack spans multiple image repos, so a single
-// version tag is meaningless (and retagging its db/redis would be destructive).
+// Pure stacks (`type: stack`) omit top-level variants because they span
+// independent image repos. An image repo (`type != "stack"`) whose compose
+// includes its own image alongside sidecars keeps `class: "service"` and its
+// own build variants; fjord scopes tag selection strictly to that primary image
+// repo so sidecars keep their pinned tags.
 func deriveStackManifest(composeBytes []byte, xd xDaemonless, cfg imageConfig, repoDir, id string, av *appVersions) (*derived, error) {
 	var doc yaml.Node
 	if err := yaml.Unmarshal(composeBytes, &doc); err != nil {
@@ -43,25 +48,18 @@ func deriveStackManifest(composeBytes []byte, xd xDaemonless, cfg imageConfig, r
 	// pick it yet, so it stays out of the manifest, variables included.
 	dropProfiledServices(root)
 
-	// Variables come from the compose, not its comments: sparkyfitness's
-	// "Tag in a ${VAR} so ..." became a required variable named VAR.
-	scanText, err := marshalNode(withoutComments(root))
-	if err != nil {
-		return nil, err
-	}
-
 	exampleEnv := parseExampleEnv(filepath.Join(repoDir, "example.env"))
 
-	// Map tag-position variables to their image repo (`image: repo:${VAR...}`
-	// makes VAR an image_tag var), collect host-side volume variables
-	// (`${VAR}:/...` and `${VAR}/subpath:/...`), and record the stack's own
-	// parts (`class: part` sibling repos).
+	// Collect host-side volume variables (`${VAR}:/...` and `${VAR}/subpath:/...`),
+	// locate the repo's own image (`ownRepo`) and any `class: part` sibling repos,
+	// and inspect image tag variables (`image: repo:${VAR...}`).
 	tagVarRepo := map[string]string{}
 	pathVar := map[string]bool{}
 	var parts []catPart
 	seenPart := map[string]bool{}
 	firstRepo, ownRepo := "", ""
 	reposDir := filepath.Dir(repoDir)
+	var imgNodes []*yaml.Node
 	if services := mapGet(root, "services"); services != nil {
 		for i := 1; i < len(services.Content); i += 2 {
 			svc := services.Content[i]
@@ -81,9 +79,7 @@ func deriveStackManifest(composeBytes []byte, xd xDaemonless, cfg imageConfig, r
 			if img == nil || img.Kind != yaml.ScalarNode {
 				continue
 			}
-			if m := imageTagVarRe.FindStringSubmatch(img.Value); m != nil {
-				tagVarRepo[m[2]] = m[1]
-			}
+			imgNodes = append(imgNodes, img)
 			repo := repoOf(varRefRe.ReplaceAllString(img.Value, ""))
 			if repo == "" {
 				continue
@@ -102,6 +98,44 @@ func deriveStackManifest(composeBytes []byte, xd xDaemonless, cfg imageConfig, r
 				}
 			}
 		}
+	}
+
+	primaryImage := xd.Type != "stack" && ownRepo != ""
+	var variants []variant
+	defaultTag := "latest"
+	if primaryImage {
+		if av == nil {
+			av = loadSbomVersions(reposDir, []string{id})[id]
+		}
+		variants = deriveVariants(cfg, av)
+		for _, v := range variants {
+			if v.Default {
+				defaultTag = v.ID
+				break
+			}
+		}
+	}
+	for _, img := range imgNodes {
+		if m := imageTagVarRe.FindStringSubmatch(img.Value); m != nil {
+			if primaryImage && m[1] == ownRepo {
+				// The primary app's version picker already drives ownRepo on
+				// both Podman and AppJail; replace a hand-authored ${APP_TAG}
+				// placeholder with the default variant tag so the wizard does
+				// not show two version controls and AppJail's Makejail tag
+				// sync matches ownRepo cleanly.
+				img.Value = ownRepo + ":" + defaultTag
+				img.Style = 0
+				continue
+			}
+			tagVarRepo[m[2]] = m[1]
+		}
+	}
+
+	// Variables come from the compose, not its comments: sparkyfitness's
+	// "Tag in a ${VAR} so ..." became a required variable named VAR.
+	scanText, err := marshalNode(withoutComments(root))
+	if err != nil {
+		return nil, err
 	}
 
 	// Collect ${VAR} refs in order of first appearance.
@@ -157,7 +191,22 @@ func deriveStackManifest(composeBytes []byte, xd xDaemonless, cfg imageConfig, r
 	// ahead of the app.
 	imageRepo := firstRepo
 	appVer := stackVersion(reposDir, id, av)
-	if len(parts) > 0 {
+	class := "stack"
+	var appOS []string
+	if primaryImage {
+		class = "service"
+		imageRepo = ownRepo
+		appOS = osOf(repoDir)
+		for _, v := range variants {
+			if v.Default && v.Version != "" {
+				appVer = v.Version
+				break
+			}
+		}
+		if appVer == "" && len(variants) > 0 && variants[0].Version != "" {
+			appVer = variants[0].Version
+		}
+	} else if len(parts) > 0 {
 		imageRepo = parts[0].Image
 		if appVer == "" {
 			appVer = stackVersion(reposDir, parts[0].ID, nil)
@@ -174,6 +223,7 @@ func deriveStackManifest(composeBytes []byte, xd xDaemonless, cfg imageConfig, r
 		// app knows which is which.
 		Networking: xd.Networking,
 		Hostnames:  xd.Hostnames,
+		Provides:   xd.Provides,
 		Info: info{
 			ID:          id,
 			Name:        firstNonEmpty(xd.Title, id),
@@ -181,11 +231,13 @@ func deriveStackManifest(composeBytes []byte, xd xDaemonless, cfg imageConfig, r
 			Category:    xd.Category,
 			UpstreamURL: xd.UpstreamURL,
 			WebURL:      xd.WebURL,
-			Class:       "stack",
+			Class:       class,
 			Icon:        iconURL,
 			Version:     appVer,
+			NameEnv:     xd.NameEnv,
 		},
 		Variables: vars,
+		Variants:  variants,
 	}
 	// Same web-endpoint rule as single-image apps: cit config is the truth
 	// (host-net stacks publish nothing, so this hint is their ONLY web link).
@@ -193,6 +245,9 @@ func deriveStackManifest(composeBytes []byte, xd xDaemonless, cfg imageConfig, r
 	applyWeb(&xf, dlOverrides[id])
 	if err := applyLogin(&xf, dlOverrides[id]); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: %s: %v\n", id, err)
+	}
+	if primaryImage && len(cfg.Build.Architectures) > 0 {
+		xf.Info.OnlyForArchs = cfg.Build.Architectures
 	}
 
 	// AppJail bundle for multi-service stacks: an app that authored a full
@@ -210,6 +265,13 @@ func deriveStackManifest(composeBytes []byte, xd xDaemonless, cfg imageConfig, r
 
 	mxf := xf
 	mxf.Info.Version = ""
+	if len(xf.Variants) > 0 {
+		mxf.Variants = make([]variant, len(xf.Variants))
+		for i, v := range xf.Variants {
+			v.Version = ""
+			mxf.Variants[i] = v
+		}
+	}
 	xfNode, err := toNode(mxf)
 	if err != nil {
 		return nil, err
@@ -219,7 +281,7 @@ func deriveStackManifest(composeBytes []byte, xd xDaemonless, cfg imageConfig, r
 	if err != nil {
 		return nil, err
 	}
-	return &derived{manifestYAML: out, xf: xf, arches: archesOf(cfg), parts: parts, logoSrc: logoSrc, imageRepo: imageRepo}, nil
+	return &derived{manifestYAML: out, xf: xf, arches: archesOf(cfg), os: appOS, parts: parts, logoSrc: logoSrc, imageRepo: imageRepo}, nil
 }
 
 // readStackPart inspects the sibling repo for a service's image and returns a
