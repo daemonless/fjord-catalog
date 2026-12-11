@@ -717,3 +717,87 @@ services:
 		t.Errorf("type: stack lost SUITE_TAG image_tag variable: %+v", sd.xf.Variables)
 	}
 }
+
+func TestDeriveCarriesFjordNotesOnly(t *testing.T) {
+	repos := t.TempDir()
+
+	// README-oriented x-daemonless.notes must not leak into x-fjord.info.notes.
+	readmeOnlyDir := filepath.Join(repos, "caddy")
+	_ = os.MkdirAll(readmeOnlyDir, 0o755)
+	readmeOnlyCompose := `x-daemonless:
+  title: Caddy
+  description: Web server
+  notes: |
+    ## Containerfile builder
+
+    FROM ghcr.io/daemonless/caddy:builder AS builder
+services:
+  caddy:
+    image: ghcr.io/daemonless/caddy:latest
+    ports:
+      - 80:80
+`
+	_ = os.WriteFile(filepath.Join(readmeOnlyDir, "compose.yaml"), []byte(readmeOnlyCompose), 0o644)
+	rd, err := deriveManifest([]byte(readmeOnlyCompose), nil, readmeOnlyDir, "caddy", nil)
+	if err != nil {
+		t.Fatalf("derive readme-only app: %v", err)
+	}
+	if rd.xf.Info.Notes != "" {
+		t.Fatalf("x-daemonless.notes leaked into info.notes: %q", rd.xf.Info.Notes)
+	}
+
+	// Opt-in x-daemonless.fjord.notes carries through for single-image apps.
+	appDir := filepath.Join(repos, "element-web")
+	_ = os.MkdirAll(appDir, 0o755)
+	appCompose := `x-daemonless:
+  title: Element Web
+  description: Matrix web client
+  fjord:
+    notes: |
+      ## Networking
+
+      Use host networking when running over localhost without TLS.
+services:
+  element-web:
+    image: ghcr.io/daemonless/element-web:latest
+    ports:
+      - 8080:80
+`
+	_ = os.WriteFile(filepath.Join(appDir, "compose.yaml"), []byte(appCompose), 0o644)
+	ad, err := deriveManifest([]byte(appCompose), nil, appDir, "element-web", nil)
+	if err != nil {
+		t.Fatalf("derive single-image app: %v", err)
+	}
+	wantApp := "## Networking\n\nUse host networking when running over localhost without TLS."
+	if ad.xf.Info.Notes != wantApp {
+		t.Fatalf("single-image info.notes = %q, want %q", ad.xf.Info.Notes, wantApp)
+	}
+	if !strings.Contains(ad.manifestYAML, "notes:") {
+		t.Fatalf("manifest YAML missing info.notes:\n%s", ad.manifestYAML)
+	}
+
+	// Opt-in x-daemonless.fjord.notes also carries through for stacks.
+	stackDir := filepath.Join(repos, "suite")
+	_ = os.MkdirAll(stackDir, 0o755)
+	stackCompose := `x-daemonless:
+  title: Suite
+  type: stack
+  fjord:
+    notes: |
+      First start runs migrations.
+services:
+  app:
+    image: ghcr.io/daemonless/suite:latest
+  db:
+    image: ghcr.io/daemonless/postgres:18
+`
+	_ = os.WriteFile(filepath.Join(stackDir, "compose.yaml"), []byte(stackCompose), 0o644)
+	_ = os.WriteFile(filepath.Join(stackDir, "example.env"), []byte(""), 0o644)
+	sd, err := deriveManifest([]byte(stackCompose), nil, stackDir, "suite", nil)
+	if err != nil {
+		t.Fatalf("derive stack: %v", err)
+	}
+	if sd.xf.Info.Notes != "First start runs migrations." {
+		t.Fatalf("stack info.notes = %q, want %q", sd.xf.Info.Notes, "First start runs migrations.")
+	}
+}

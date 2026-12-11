@@ -150,6 +150,11 @@ type xDaemonless struct {
 	Class       string `yaml:"class"`
 	PartOf      string `yaml:"part_of"`
 	Type        string `yaml:"type"` // "stack" = authored multi-service compose
+	// Fjord holds opt-in Fjord-specific metadata (such as install wizard notes)
+	// kept separate from README-oriented x-daemonless.notes.
+	Fjord struct {
+		Notes string `yaml:"notes"`
+	} `yaml:"fjord"`
 	// Networking is the app's own answer to which of its services is the one
 	// people open: service name -> network spec, "*" for the rest. Carried
 	// through to x-fjord verbatim; fjord resolves "default" and "private".
@@ -303,6 +308,7 @@ type info struct {
 	ID           string   `yaml:"id"`
 	Name         string   `yaml:"name"`
 	Description  string   `yaml:"description,omitempty"`
+	Notes        string   `yaml:"notes,omitempty"`
 	Category     string   `yaml:"category,omitempty"`
 	Class        string   `yaml:"class"`
 	Icon         string   `yaml:"icon,omitempty"`
@@ -741,6 +747,7 @@ func deriveManifest(composeBytes, configBytes []byte, repoDir, id string, av *ap
 			ID:          id,
 			Name:        firstNonEmpty(xd.Title, id),
 			Description: xd.Description,
+			Notes:       strings.TrimSpace(xd.Fjord.Notes),
 			Category:    xd.Category,
 			UpstreamURL: xd.UpstreamURL,
 			WebURL:      xd.WebURL,
