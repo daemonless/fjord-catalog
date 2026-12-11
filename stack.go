@@ -228,6 +228,7 @@ func deriveStackManifest(composeBytes []byte, xd xDaemonless, cfg imageConfig, r
 			ID:          id,
 			Name:        firstNonEmpty(xd.Title, id),
 			Description: xd.Description,
+			Notes:       strings.TrimSpace(xd.Fjord.Notes),
 			Category:    xd.Category,
 			UpstreamURL: xd.UpstreamURL,
 			WebURL:      xd.WebURL,
