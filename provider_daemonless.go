@@ -116,5 +116,6 @@ func catalogEntryFor(d *derived, id string) catEntry {
 		Variants:      vs,
 		Parts:         d.parts,
 		OS:            d.os,
+		Requires:      xf.Requires,
 	}
 }

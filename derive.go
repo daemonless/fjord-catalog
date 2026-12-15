@@ -161,6 +161,9 @@ type xDaemonless struct {
 	// Provides is what the app serves the others (names, for the reverse
 	// proxy): fjord's x-fjord.provides, carried through as is.
 	Provides map[string]any `yaml:"provides"`
+	// Requires names host capabilities the app needs (for example
+	// "linuxulator"), carried through to x-fjord.requires and catalog.json.
+	Requires []string `yaml:"requires"`
 }
 
 // parseDocs reads x-daemonless.docs tolerantly from the node, returning
@@ -336,6 +339,28 @@ type xFjord struct {
 	Login *login `yaml:"login,omitempty"`
 	// Provides is x-daemonless.provides, unchanged.
 	Provides map[string]any `yaml:"provides,omitempty"`
+	// Requires is x-daemonless.requires, normalized.
+	Requires []string `yaml:"requires,omitempty"`
+}
+
+func cleanRequires(raw []string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(raw))
+	var out []string
+	for _, item := range raw {
+		s := strings.TrimSpace(item)
+		if s == "" {
+			continue
+		}
+		if _, dup := seen[s]; dup {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	return out
 }
 
 // login is x-fjord.login. User and Password are each a ${VAR} fjord fills
@@ -734,6 +759,7 @@ func deriveManifest(composeBytes, configBytes []byte, repoDir, id string, av *ap
 		Networking: xd.Networking,
 		Hostnames:  xd.Hostnames,
 		Provides:   xd.Provides,
+		Requires:   cleanRequires(xd.Requires),
 		Info: info{
 			// The id is the repo dir: it names the manifest + icon files and is
 			// what consumers dedupe on. A compose `name:` that differs (opencloud-

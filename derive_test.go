@@ -717,3 +717,72 @@ services:
 		t.Errorf("type: stack lost SUITE_TAG image_tag variable: %+v", sd.xf.Variables)
 	}
 }
+
+func TestDeriveRequires(t *testing.T) {
+	// Single-service app with x-daemonless.requires carries normalized
+	// requirements into both x-fjord.requires and catalog.json.
+	appDir := t.TempDir()
+	appCompose := `name: hybrid
+x-daemonless:
+  title: Hybrid App
+  requires:
+    - " linuxulator "
+    - ""
+    - linuxulator
+services:
+  hybrid:
+    image: ghcr.io/daemonless/hybrid:latest
+`
+	d, err := deriveManifest([]byte(appCompose), nil, appDir, "hybrid", nil)
+	if err != nil {
+		t.Fatalf("derive app: %v", err)
+	}
+	if strings.Join(d.xf.Requires, ",") != "linuxulator" {
+		t.Fatalf("x-fjord.requires = %v, want [linuxulator]", d.xf.Requires)
+	}
+	if e := catalogEntryFor(d, "hybrid"); strings.Join(e.Requires, ",") != "linuxulator" {
+		t.Fatalf("catalog entry requires = %v, want [linuxulator]", e.Requires)
+	}
+
+	// Stack with x-daemonless.requires carries it through identically.
+	stackDir := t.TempDir()
+	stackCompose := `name: hybrid-stack
+x-daemonless:
+  title: Hybrid Stack
+  type: stack
+  requires: [linuxulator]
+services:
+  app:
+    image: ghcr.io/daemonless/hybrid:latest
+  db:
+    image: ghcr.io/daemonless/postgres:18
+`
+	_ = os.WriteFile(filepath.Join(stackDir, "compose.yaml"), []byte(stackCompose), 0o644)
+	_ = os.WriteFile(filepath.Join(stackDir, "example.env"), []byte(""), 0o644)
+	sd, err := deriveManifest([]byte(stackCompose), nil, stackDir, "hybrid-stack", nil)
+	if err != nil {
+		t.Fatalf("derive stack: %v", err)
+	}
+	if strings.Join(sd.xf.Requires, ",") != "linuxulator" {
+		t.Fatalf("stack x-fjord.requires = %v, want [linuxulator]", sd.xf.Requires)
+	}
+	if se := catalogEntryFor(sd, "hybrid-stack"); strings.Join(se.Requires, ",") != "linuxulator" {
+		t.Fatalf("stack catalog entry requires = %v, want [linuxulator]", se.Requires)
+	}
+
+	// Apps without requires omit the field (nil).
+	plainCompose := `name: plain
+x-daemonless:
+  title: Plain
+services:
+  plain:
+    image: ghcr.io/daemonless/plain:latest
+`
+	pd, err := deriveManifest([]byte(plainCompose), nil, t.TempDir(), "plain", nil)
+	if err != nil {
+		t.Fatalf("derive plain: %v", err)
+	}
+	if pd.xf.Requires != nil || catalogEntryFor(pd, "plain").Requires != nil {
+		t.Fatalf("plain app unexpectedly set requires: xf=%v entry=%v", pd.xf.Requires, catalogEntryFor(pd, "plain").Requires)
+	}
+}
