@@ -52,6 +52,10 @@ type catEntry struct {
 	// OS the image runs on, in OCI spelling ("linux", "freebsd"): fjord
 	// leaves an entry for another OS out of its store. Empty = the catalog's.
 	OS []string `json:"os,omitempty"`
+	// Requires names host capabilities the app needs (for example
+	// "linuxulator"), allowing consumers to gate or filter entries before
+	// fetching the full manifest.
+	Requires []string `json:"requires,omitempty"`
 }
 
 type catalogFile struct {

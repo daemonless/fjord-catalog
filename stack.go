@@ -224,6 +224,7 @@ func deriveStackManifest(composeBytes []byte, xd xDaemonless, cfg imageConfig, r
 		Networking: xd.Networking,
 		Hostnames:  xd.Hostnames,
 		Provides:   xd.Provides,
+		Requires:   cleanRequires(xd.Requires),
 		Info: info{
 			ID:          id,
 			Name:        firstNonEmpty(xd.Title, id),
