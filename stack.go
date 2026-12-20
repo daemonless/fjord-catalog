@@ -241,9 +241,15 @@ func deriveStackManifest(composeBytes []byte, xd xDaemonless, cfg imageConfig, r
 		Variables: vars,
 		Variants:  variants,
 	}
-	// Same web-endpoint rule as single-image apps: cit config is the truth
-	// (host-net stacks publish nothing, so this hint is their ONLY web link).
+	// Same web-endpoint rule as single-image apps, except when the stack's
+	// public service explicitly declares ports: the compose is the source of
+	// truth (a CIT test compose may use a different port, e.g. netbox 18080).
 	setWebEndpoint(&xf, cfg, repoDir)
+	if !hasVar(xf.Variables, "WEB_PORT") {
+		if pub := stackPublishedPort(root, xd.Networking); pub != "" {
+			xf.Info.WebPort = pub
+		}
+	}
 	applyWeb(&xf, dlOverrides[id])
 	if err := applyLogin(&xf, dlOverrides[id]); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: %s: %v\n", id, err)
@@ -324,6 +330,103 @@ func stackVersion(reposDir, id string, av *appVersions) string {
 		return ""
 	}
 	return firstNonEmpty(av.forVariant("latest"), av.forVariant("pkg"), av.forVariant("pkg-latest"))
+}
+
+// stackPublishedPort returns the host-side port declared on the stack's public
+// service (the first service mapped to "default" in x-daemonless.networking,
+// or the first service with ports when networking uses "*" or is unset).
+// A ${VAR:-default} host port is normalized to ${VAR} to match WEB_PORT.
+func stackPublishedPort(root *yaml.Node, networking map[string]string) string {
+	services := mapGet(root, "services")
+	if services == nil || services.Kind != yaml.MappingNode {
+		return ""
+	}
+	var firstAny string
+	for i := 0; i+1 < len(services.Content); i += 2 {
+		name := services.Content[i].Value
+		svc := services.Content[i+1]
+		if svc.Kind != yaml.MappingNode {
+			continue
+		}
+		ports := mapGet(svc, "ports")
+		if ports == nil || ports.Kind != yaml.SequenceNode || len(ports.Content) == 0 {
+			continue
+		}
+		p := parsePublishedPort(ports.Content[0])
+		if p == "" {
+			continue
+		}
+		if networking[name] == "default" {
+			return p
+		}
+		if firstAny == "" {
+			firstAny = p
+		}
+	}
+	return firstAny
+}
+
+func parsePublishedPort(item *yaml.Node) string {
+	var raw string
+	switch item.Kind {
+	case yaml.MappingNode:
+		if pub := mapGet(item, "published"); pub != nil && pub.Kind == yaml.ScalarNode && strings.TrimSpace(pub.Value) != "" {
+			raw = strings.TrimSpace(pub.Value)
+		} else if tgt := mapGet(item, "target"); tgt != nil && tgt.Kind == yaml.ScalarNode {
+			raw = strings.TrimSpace(tgt.Value)
+		}
+	case yaml.ScalarNode:
+		s := strings.TrimSpace(item.Value)
+		if idx := strings.IndexByte(s, '/'); idx >= 0 {
+			s = s[:idx]
+		}
+		parts := splitPortColons(s)
+		switch len(parts) {
+		case 1:
+			raw = parts[0]
+		case 2:
+			raw = parts[0]
+		case 3:
+			raw = parts[1]
+		}
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if m := varRefRe.FindStringSubmatch(raw); m != nil && m[0] == raw {
+		return "${" + m[1] + "}"
+	}
+	for _, r := range raw {
+		if r < '0' || r > '9' {
+			return ""
+		}
+	}
+	return raw
+}
+
+// splitPortColons splits a short-form port string on ':' outside ${...}.
+func splitPortColons(s string) []string {
+	var parts []string
+	depth := 0
+	start := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] == '$' && i+1 < len(s) && s[i+1] == '{' {
+			depth++
+			i++
+			continue
+		}
+		if s[i] == '}' && depth > 0 {
+			depth--
+			continue
+		}
+		if s[i] == ':' && depth == 0 {
+			parts = append(parts, s[start:i])
+			start = i + 1
+		}
+	}
+	parts = append(parts, s[start:])
+	return parts
 }
 
 // parseExampleEnv reads uncommented KEY=VALUE lines from an example.env.

@@ -870,3 +870,121 @@ services:
 		t.Fatalf("stack info.notes = %q, want %q", sd.xf.Info.Notes, "First start runs migrations.")
 	}
 }
+
+func TestStackWebPortPrefersPublishedPort(t *testing.T) {
+	cases := []struct {
+		name    string
+		citYAML string
+		compose string
+		want    string
+	}{
+		{
+			name:    "literal port overrides cit.port (netbox)",
+			citYAML: "cit:\n  mode: screenshot\n  port: 18080\n",
+			compose: `x-daemonless:
+  title: NetBox
+  networking:
+    netbox: default
+    "*": private
+services:
+  db:
+    image: ghcr.io/daemonless/postgres:18
+    ports: ["5432:5432"]
+  netbox:
+    image: ghcr.io/daemonless/netbox:latest
+    ports: ["8080:8080"]
+`,
+			want: "8080",
+		},
+		{
+			name:    "published port sets web_port even when cit.mode is port (onlyoffice)",
+			citYAML: "cit:\n  mode: port\n  port: 80\n",
+			compose: `x-daemonless:
+  title: OnlyOffice
+  networking:
+    onlyoffice: default
+    "*": private
+services:
+  onlyoffice:
+    image: ghcr.io/daemonless/onlyoffice:pkg
+    ports: ["8080:8080"]
+  db:
+    image: ghcr.io/daemonless/postgres:latest
+`,
+			want: "8080",
+		},
+		{
+			name:    "variable host port normalizes to ${VAR} (weavestream)",
+			citYAML: "cit:\n  mode: health\n  port: 3000\n",
+			compose: `x-daemonless:
+  title: WeaveStream
+  type: stack
+  networking:
+    web: default
+    "*": private
+services:
+  web:
+    image: ghcr.io/daemonless/weavestream-web:latest
+    ports: ["${WEB_HOST_PORT:-3000}:3000"]
+  db:
+    image: ghcr.io/daemonless/postgres:18
+`,
+			want: "${WEB_HOST_PORT}",
+		},
+		{
+			name:    "long-form port mapping (outline)",
+			citYAML: "cit:\n  mode: health\n  port: 3000\n",
+			compose: `x-daemonless:
+  title: Outline
+  networking:
+    outline: default
+    "*": private
+services:
+  outline:
+    image: ghcr.io/daemonless/outline:latest
+    ports:
+      - target: 3000
+        published: "${WEB_HOST_PORT:-3000}"
+  db:
+    image: ghcr.io/daemonless/postgres:18
+`,
+			want: "${WEB_HOST_PORT}",
+		},
+		{
+			name:    "host-net stack with no ports falls back to cit.port (immich)",
+			citYAML: "cit:\n  mode: screenshot\n  port: 2283\n",
+			compose: `x-daemonless:
+  title: Immich
+  type: stack
+  networking:
+    immich-server: default
+    "*": private
+services:
+  immich-server:
+    image: ghcr.io/daemonless/immich-server:latest
+    network_mode: host
+  db:
+    image: ghcr.io/daemonless/postgres:18
+    network_mode: host
+`,
+			want: "2283",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "app")
+			_ = os.MkdirAll(filepath.Join(dir, ".daemonless"), 0o755)
+			_ = os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte(tc.compose), 0o644)
+			_ = os.WriteFile(filepath.Join(dir, "example.env"), []byte(""), 0o644)
+			_ = os.WriteFile(filepath.Join(dir, ".daemonless", "config.yaml"), []byte(tc.citYAML), 0o644)
+			d, err := deriveManifest([]byte(tc.compose), []byte(tc.citYAML), dir, "app", nil)
+			if err != nil {
+				t.Fatalf("deriveManifest: %v", err)
+			}
+			if d.xf.Info.WebPort != tc.want {
+				t.Errorf("info.web_port = %q, want %q", d.xf.Info.WebPort, tc.want)
+			}
+		})
+	}
+}
