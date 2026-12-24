@@ -48,6 +48,93 @@ type Source struct {
 	// Tested: a JSON file {"app": "pass" | why not}, relative to sources.yaml;
 	// when set, only the apps that passed an install test are published.
 	Tested string `yaml:"tested"`
+	// Bases: optional YAML file (or list of YAML files) listing base OCI image
+	// repos for persistent jails/containers (emitted into catalog.json as bases[]).
+	Bases BasesFiles `yaml:"bases"`
+}
+
+// BasesFiles accepts either a single YAML string (`bases: bases-freebsd.yaml`)
+// or a YAML sequence (`bases: [bases-freebsd.yaml, bases-linux.yaml]`).
+type BasesFiles []string
+
+func (b *BasesFiles) UnmarshalYAML(unmarshal func(any) error) error {
+	var single string
+	if err := unmarshal(&single); err == nil {
+		if strings.TrimSpace(single) != "" {
+			*b = BasesFiles{strings.TrimSpace(single)}
+		} else {
+			*b = nil
+		}
+		return nil
+	}
+	var list []string
+	if err := unmarshal(&list); err != nil {
+		return err
+	}
+	var clean BasesFiles
+	for _, s := range list {
+		if s = strings.TrimSpace(s); s != "" {
+			clean = append(clean, s)
+		}
+	}
+	*b = clean
+	return nil
+}
+
+// BaseEntry describes one base OCI image repo a catalog offers for creating
+// persistent jails or containers. Versions/tags are queried live from the
+// registry by consumers rather than hardcoded here.
+type BaseEntry struct {
+	ID          string   `yaml:"id" json:"id"`
+	Name        string   `yaml:"name" json:"name"`
+	Group       string   `yaml:"group,omitempty" json:"group,omitempty"`
+	Repo        string   `yaml:"repo" json:"repo"`
+	Description string   `yaml:"description,omitempty" json:"description,omitempty"`
+	DefaultTag  string   `yaml:"default_tag,omitempty" json:"default_tag,omitempty"`
+	Tags        []string `yaml:"tags,omitempty" json:"tags,omitempty"`
+	OS          []string `yaml:"os,omitempty" json:"os,omitempty"`
+	KeepAlive   bool     `yaml:"keep_alive,omitempty" json:"keep_alive,omitempty"`
+}
+
+type basesOnlyProvider struct{}
+
+func (basesOnlyProvider) Discover() ([]AppRef, error)        { return nil, nil }
+func (basesOnlyProvider) Derive(AppRef) (*DerivedApp, error) { return nil, nil }
+
+// loadBases reads one or more bases.yaml files (`bases: [...]`) and validates
+// each entry across the combined list.
+func loadBases(paths ...string) ([]BaseEntry, error) {
+	var all []BaseEntry
+	seen := map[string]bool{}
+	for _, path := range paths {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("read bases %s: %w", path, err)
+		}
+		var doc struct {
+			Bases []BaseEntry `yaml:"bases"`
+		}
+		if err := yaml.Unmarshal(b, &doc); err != nil {
+			return nil, fmt.Errorf("parse bases %s: %w", path, err)
+		}
+		for i, e := range doc.Bases {
+			if strings.TrimSpace(e.ID) == "" {
+				return nil, fmt.Errorf("%s: bases[%d] missing id", path, i)
+			}
+			if strings.TrimSpace(e.Name) == "" {
+				return nil, fmt.Errorf("%s: base %q missing name", path, e.ID)
+			}
+			if strings.TrimSpace(e.Repo) == "" {
+				return nil, fmt.Errorf("%s: base %q missing repo", path, e.ID)
+			}
+			if seen[e.ID] {
+				return nil, fmt.Errorf("%s: duplicate base id %q", path, e.ID)
+			}
+			seen[e.ID] = true
+			all = append(all, e)
+		}
+	}
+	return all, nil
 }
 
 // meta is the branding this source publishes: its own, backfilled from the
@@ -60,7 +147,7 @@ func (s Source) meta(top CatalogMeta) CatalogMeta {
 	if m.Maintainer == "" {
 		m.Maintainer = top.Maintainer
 	}
-	if m.Icon == "" {
+	if m.Icon == "" && s.Provider != "bases" {
 		m.Icon = top.Icon
 	}
 	if m.Name == "" {
@@ -105,9 +192,14 @@ func loadConfig(path string) (Config, error) {
 			return Config{}, fmt.Errorf("%s: duplicate source name %q", path, s.Name)
 		}
 		seen[s.Name] = true
-		// tested: is relative to the sources file, wherever the build runs.
+		// tested: and bases: are relative to the sources file, wherever the build runs.
 		if s.Tested != "" && !filepath.IsAbs(s.Tested) {
 			c.Sources[i].Tested = filepath.Join(filepath.Dir(path), s.Tested)
+		}
+		for j, bp := range s.Bases {
+			if bp != "" && !filepath.IsAbs(bp) {
+				c.Sources[i].Bases[j] = filepath.Join(filepath.Dir(path), bp)
+			}
 		}
 	}
 	return c, nil
@@ -130,6 +222,11 @@ func providerFor(src Source, reposDir, versionsPath, appsCSV string) (Provider, 
 		apps = strings.Split(appsCSV, ",")
 	}
 	switch src.Provider {
+	case "bases":
+		if len(src.Bases) == 0 {
+			return nil, fmt.Errorf("provider bases needs bases:")
+		}
+		return basesOnlyProvider{}, nil
 	case "", "local":
 		// A directory of app repos already on disk (a monorepo checkout, or
 		// clones made by something else).

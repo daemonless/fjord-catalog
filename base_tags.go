@@ -1,0 +1,401 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+var fetchBaseTagsFn = fetchRegistryTags
+
+var baseTagsHTTPClient = &http.Client{
+	Timeout: 20 * time.Second,
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		if len(via) > 0 && via[len(via)-1].URL.Scheme == "https" && req.URL.Scheme != "https" {
+			return errors.New("refusing redirect from https to non-https URL")
+		}
+		return nil
+	},
+}
+
+// resolveBasesTags populates Tags for each BaseEntry concurrently so consumers
+// (such as fjord's Create Jail wizard) can render clean version dropdowns from
+// cached catalog.json in 0ms without hitting registries live on user networks.
+func resolveBasesTags(ctx context.Context, bases []BaseEntry) {
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 8)
+	for i := range bases {
+		if len(bases[i].Tags) > 0 {
+			bases[i].Tags = FilterBaseTags(bases[i].Tags, bases[i].DefaultTag)
+			continue
+		}
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+
+			raw, err := fetchBaseTagsFn(rctx, bases[i].Repo)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "  warn base %s (%s): tag lookup failed (%v), falling back to default tag\n", bases[i].ID, bases[i].Repo, err)
+				if bases[i].DefaultTag != "" {
+					bases[i].Tags = []string{bases[i].DefaultTag}
+				} else {
+					bases[i].Tags = []string{"latest"}
+				}
+				return
+			}
+			bases[i].Tags = FilterBaseTags(raw, bases[i].DefaultTag)
+		}(i)
+	}
+	wg.Wait()
+}
+
+var (
+	regLinkNextRe  = regexp.MustCompile(`<([^>]+)>\s*;[^,]*rel="?next"?`)
+	regChallengeRe = regexp.MustCompile(`(\w+)="([^"]*)"`)
+)
+
+func fetchRegistryTags(ctx context.Context, image string) ([]string, error) {
+	host, repo := splitRegistryImage(image)
+	if host == "" || repo == "" {
+		return nil, fmt.Errorf("invalid image repo %q", image)
+	}
+	u := "https://" + host + "/v2/" + repo + "/tags/list?n=1000"
+	var tags []string
+	tok := ""
+	for page := 0; u != "" && page < 50; page++ {
+		body, hdr, nextTok, err := registryGetAuthed(ctx, u, repo, tok)
+		if err != nil {
+			return nil, err
+		}
+		tok = nextTok
+		var out struct {
+			Tags []string `json:"tags"`
+		}
+		if err := json.Unmarshal(body, &out); err != nil {
+			return nil, fmt.Errorf("decode tags: %w", err)
+		}
+		tags = append(tags, out.Tags...)
+		u = registryNextLink(u, hdr.Get("Link"))
+	}
+	return tags, nil
+}
+
+func splitRegistryImage(image string) (host, repo string) {
+	s := strings.TrimSpace(image)
+	i := strings.IndexByte(s, '/')
+	if i < 0 || (!strings.ContainsAny(s[:i], ".:") && s[:i] != "localhost") {
+		if i < 0 {
+			s = "library/" + s
+		}
+		return "registry-1.docker.io", s
+	}
+	host = s[:i]
+	if host == "docker.io" {
+		host = "registry-1.docker.io"
+	}
+	return host, s[i+1:]
+}
+
+func registryGetAuthed(ctx context.Context, u, repo, bearer string) ([]byte, http.Header, string, error) {
+	doGet := func(tok string) (*http.Response, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return nil, err
+		}
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		return baseTagsHTTPClient.Do(req)
+	}
+	resp, err := doGet(bearer)
+	if err != nil {
+		return nil, nil, bearer, err
+	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		challenge := resp.Header.Get("WWW-Authenticate")
+		resp.Body.Close()
+		tok, err := registryToken(ctx, challenge, repo)
+		if err != nil {
+			return nil, nil, "", err
+		}
+		bearer = tok
+		resp, err = doGet(bearer)
+		if err != nil {
+			return nil, nil, "", err
+		}
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, nil, bearer, fmt.Errorf("registry %s: %s", u, resp.Status)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	return body, resp.Header, bearer, err
+}
+
+func registryToken(ctx context.Context, challenge, repo string) (string, error) {
+	m := map[string]string{}
+	for _, kv := range regChallengeRe.FindAllStringSubmatch(challenge, -1) {
+		m[kv[1]] = kv[2]
+	}
+	realm := m["realm"]
+	if realm == "" {
+		return "", fmt.Errorf("registry gave no token realm")
+	}
+	realmURL, err := url.Parse(realm)
+	if err != nil || realmURL.Scheme != "https" || realmURL.Host == "" || realmURL.User != nil {
+		return "", fmt.Errorf("registry gave invalid token realm")
+	}
+	scope := m["scope"]
+	if scope == "" {
+		scope = "repository:" + repo + ":pull"
+	}
+	q := realmURL.Query()
+	q.Set("scope", scope)
+	if s := m["service"]; s != "" {
+		q.Set("service", s)
+	}
+	realmURL.RawQuery = q.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, realmURL.String(), nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := baseTagsHTTPClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("token: %s", resp.Status)
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	var t struct {
+		Token       string `json:"token"`
+		AccessToken string `json:"access_token"`
+	}
+	_ = json.Unmarshal(body, &t)
+	if t.Token != "" {
+		return t.Token, nil
+	}
+	return t.AccessToken, nil
+}
+
+func registryNextLink(current, link string) string {
+	m := regLinkNextRe.FindStringSubmatch(link)
+	if m == nil {
+		return ""
+	}
+	base, err := url.Parse(current)
+	if err != nil {
+		return ""
+	}
+	next, err := base.Parse(m[1])
+	if err != nil {
+		return ""
+	}
+	if next.Scheme != base.Scheme || next.Host != base.Host || next.User != nil {
+		return ""
+	}
+	return next.String()
+}
+
+var (
+	baseDateRe  = regexp.MustCompile(`(?:^|[-._])(19|20)\d{6}(?:$|[-._])`)
+	baseArchRe  = regexp.MustCompile(`(?i)-(amd64|arm64|aarch64|ppc64le|s390x|x86_64|armhf|armv7|i386|386|riscv64)$`)
+	baseNoiseRe = regexp.MustCompile(`(?i)(^sha256-|\.(sig|att|sbom)$|beta|alpha|rc\d|prerelease|snap|snapshot|nightly|kitten|backports|experimental|modular|branched|heisenbug|-RELEASE-|^\d+\.\d+p\d+$|^\d+\.\d+-[A-Za-z0-9]+-\d+\.\d+)`)
+	baseNumRe   = regexp.MustCompile(`^(\d+)(?:\.(\d+))?(?:-(latest|quarterly|slim|minimal))?$`)
+
+	baseNamedOrder = map[string]int{
+		"latest":      0,
+		"stable-slim": 1,
+		"stable":      2,
+		"base":        3,
+		"base-devel":  4,
+		"minimal":     5,
+		"pkg":         6,
+		"pkg-latest":  7,
+		"rolling":     8,
+		"edge":        9,
+		"rawhide":     10,
+	}
+
+	baseSuffixOrder = map[string]int{
+		"":          0,
+		"slim":      1,
+		"minimal":   1,
+		"latest":    2,
+		"quarterly": 3,
+	}
+)
+
+type majorTag struct {
+	maj int
+	suf string
+	tag string
+}
+
+type minorTag struct {
+	maj int
+	min int
+	suf string
+	tag string
+}
+
+// FilterBaseTags selects a clean, short, newest-first list of OS base image
+// tags from a raw registry tag list, placing preferred first when present.
+func FilterBaseTags(tags []string, preferred string) []string {
+	var majors []majorTag
+	var minors []minorTag
+	var named []string
+	seen := map[string]bool{}
+
+	for _, t := range tags {
+		if t == "" || seen[t] {
+			continue
+		}
+		if baseDateRe.MatchString(t) || baseArchRe.MatchString(t) || baseNoiseRe.MatchString(t) {
+			continue
+		}
+		if m := baseNumRe.FindStringSubmatch(t); m != nil {
+			maj, err := strconv.Atoi(m[1])
+			if err != nil || maj > 2000 {
+				continue
+			}
+			suf := m[3]
+			if m[2] == "" {
+				majors = append(majors, majorTag{maj: maj, suf: suf, tag: t})
+			} else {
+				minv, err := strconv.Atoi(m[2])
+				if err != nil {
+					continue
+				}
+				minors = append(minors, minorTag{maj: maj, min: minv, suf: suf, tag: t})
+			}
+			seen[t] = true
+			continue
+		}
+		if _, ok := baseNamedOrder[t]; ok || (preferred != "" && t == preferred) {
+			named = append(named, t)
+			seen[t] = true
+		}
+	}
+
+	sort.Slice(majors, func(i, j int) bool {
+		if majors[i].maj != majors[j].maj {
+			return majors[i].maj > majors[j].maj
+		}
+		oi, oj := baseSuffixOrder[majors[i].suf], baseSuffixOrder[majors[j].suf]
+		if oi != oj {
+			return oi < oj
+		}
+		return majors[i].suf < majors[j].suf
+	})
+
+	topMajNums := map[int]bool{}
+	var outMaj []string
+	for _, m := range majors {
+		if !topMajNums[m.maj] {
+			if len(topMajNums) >= 4 {
+				continue
+			}
+			topMajNums[m.maj] = true
+		}
+		outMaj = append(outMaj, m.tag)
+	}
+
+	var outMin []string
+	if len(topMajNums) <= 1 {
+		sort.Slice(minors, func(i, j int) bool {
+			if minors[i].maj != minors[j].maj {
+				return minors[i].maj > minors[j].maj
+			}
+			if minors[i].min != minors[j].min {
+				return minors[i].min > minors[j].min
+			}
+			oi, oj := baseSuffixOrder[minors[i].suf], baseSuffixOrder[minors[j].suf]
+			if oi != oj {
+				return oi < oj
+			}
+			return minors[i].suf < minors[j].suf
+		})
+		topMinPairs := map[[2]int]bool{}
+		for _, m := range minors {
+			if len(outMaj) > 0 && m.suf != "" {
+				continue
+			}
+			pair := [2]int{m.maj, m.min}
+			if !topMinPairs[pair] {
+				if len(topMinPairs) >= 5 {
+					continue
+				}
+				topMinPairs[pair] = true
+			}
+			outMin = append(outMin, m.tag)
+		}
+	}
+
+	sort.Slice(named, func(i, j int) bool {
+		oi, okI := baseNamedOrder[named[i]]
+		if !okI {
+			oi = 99
+		}
+		oj, okJ := baseNamedOrder[named[j]]
+		if !okJ {
+			oj = 99
+		}
+		if oi != oj {
+			return oi < oj
+		}
+		return named[i] < named[j]
+	})
+
+	var res []string
+	added := map[string]bool{}
+	add := func(t string) {
+		if t == "" || added[t] {
+			return
+		}
+		added[t] = true
+		res = append(res, t)
+	}
+	if preferred != "" && seen[preferred] {
+		add(preferred)
+	}
+	for _, t := range outMaj {
+		add(t)
+	}
+	for _, t := range outMin {
+		add(t)
+	}
+	for _, t := range named {
+		add(t)
+	}
+	if len(res) > 10 {
+		res = res[:10]
+	}
+	if len(res) == 0 {
+		if preferred != "" {
+			return []string{preferred}
+		}
+		return []string{"latest"}
+	}
+	return res
+}

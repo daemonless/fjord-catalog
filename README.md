@@ -157,9 +157,10 @@ as one unbranded source), `--repos-dir` (where clones live / are made),
 `GITHUB_TOKEN` lifts the anonymous API rate limit and lets private repos in.
 
 Providers: `daemonless-github` (list org + shallow clone), `local` (a
-directory of app repos already on disk, e.g. a workspace checkout), and
+directory of app repos already on disk, e.g. a workspace checkout),
 `linuxserver-api` (linuxserver.io's image list from their API, each app's
-ports, volumes, env and devices from its `readme-vars.yml`).
+ports, volumes, env and devices from its `readme-vars.yml`), and `bases` (a
+bases-only catalog source carrying `bases:` with `apps: []`).
 
 Per source, `os: [linux]` (or `[freebsd]`) says what its images run on and is
 written into its `catalog.json`: fjord leaves another OS's apps out of the
@@ -172,6 +173,15 @@ why not}`) publishes only the apps that passed an install test:
     os: [linux]
     tested: tested-linuxserver.json
 ```
+
+`bases: bases-<source>.yaml` (or `bases: [bases-freebsd.yaml, bases-linux.yaml]`,
+resolved beside `sources.yaml`) optionally emits a `bases[]` array into
+`catalog.json` listing curated base OCI image repos (`id`, `name`, `group`,
+`repo`, `description`, `default_tag`, `tags`, `os`, `keep_alive`) for persistent
+jails and containers. At catalog build time, `fjord-catalog` queries each base
+repository's OCI tag list once and filters it into `tags[]` so consumers render
+version dropdowns instantaneously from cached `catalog.json` without live
+registry round-trips.
 
 ## This repo
 
