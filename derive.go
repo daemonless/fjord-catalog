@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -153,7 +154,8 @@ type xDaemonless struct {
 	// Fjord holds opt-in Fjord-specific metadata (such as install wizard notes)
 	// kept separate from README-oriented x-daemonless.notes.
 	Fjord struct {
-		Notes string `yaml:"notes"`
+		Notes             string `yaml:"notes"`
+		MinCatalogVersion string `yaml:"min_catalog_version"`
 	} `yaml:"fjord"`
 	// Networking is the app's own answer to which of its services is the one
 	// people open: service name -> network spec, "*" for the rest. Carried
@@ -347,6 +349,67 @@ type xFjord struct {
 	Provides map[string]any `yaml:"provides,omitempty"`
 	// Requires is x-daemonless.requires, normalized.
 	Requires []string `yaml:"requires,omitempty"`
+	// MinCatalogVersion is the minimum fjord catalog schema version required
+	// to consume this manifest (omitted when 0.1).
+	MinCatalogVersion string `yaml:"min_catalog_version,omitempty"`
+}
+
+func parseCatalogVersion(v string) (int, int, bool) {
+	parts := strings.Split(strings.TrimSpace(v), ".")
+	if len(parts) != 2 {
+		return 0, 0, false
+	}
+	maj, err1 := strconv.Atoi(parts[0])
+	min, err2 := strconv.Atoi(parts[1])
+	if err1 != nil || err2 != nil || maj < 0 || min < 0 {
+		return 0, 0, false
+	}
+	return maj, min, true
+}
+
+func compareCatalogVersion(a, b string) int {
+	aMaj, aMin, aOK := parseCatalogVersion(a)
+	bMaj, bMin, bOK := parseCatalogVersion(b)
+	if !aOK && !bOK {
+		return 0
+	}
+	if !aOK {
+		return -1
+	}
+	if !bOK {
+		return 1
+	}
+	if aMaj != bMaj {
+		if aMaj < bMaj {
+			return -1
+		}
+		return 1
+	}
+	if aMin != bMin {
+		if aMin < bMin {
+			return -1
+		}
+		return 1
+	}
+	return 0
+}
+
+func minCatalogVersion(explicit string, requires []string) string {
+	ver := ""
+	if len(requires) > 0 {
+		ver = "0.2"
+	}
+	if s := strings.TrimSpace(explicit); s != "" {
+		if _, _, ok := parseCatalogVersion(s); ok {
+			if ver == "" || compareCatalogVersion(s, ver) > 0 {
+				ver = s
+			}
+		}
+	}
+	if ver == "0.1" {
+		return ""
+	}
+	return ver
 }
 
 func cleanRequires(raw []string) []string {
@@ -758,14 +821,16 @@ func deriveManifest(composeBytes, configBytes []byte, repoDir, id string, av *ap
 	}
 
 	iconURL, logoSrc := resolveIcon(repoDir, id, xd.Icon)
+	reqs := cleanRequires(xd.Requires)
 	xf := xFjord{
 		Version: "0.1",
 		// Straight through: fjord resolves "default" and "private" at install,
 		// because only it knows which network the install was told to use.
-		Networking: xd.Networking,
-		Hostnames:  xd.Hostnames,
-		Provides:   xd.Provides,
-		Requires:   cleanRequires(xd.Requires),
+		Networking:        xd.Networking,
+		Hostnames:         xd.Hostnames,
+		Provides:          xd.Provides,
+		Requires:          reqs,
+		MinCatalogVersion: minCatalogVersion(xd.Fjord.MinCatalogVersion, reqs),
 		Info: info{
 			// The id is the repo dir: it names the manifest + icon files and is
 			// what consumers dedupe on. A compose `name:` that differs (opencloud-

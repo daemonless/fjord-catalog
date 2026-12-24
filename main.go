@@ -56,6 +56,9 @@ type catEntry struct {
 	// "linuxulator"), allowing consumers to gate or filter entries before
 	// fetching the full manifest.
 	Requires []string `json:"requires,omitempty"`
+	// MinCatalogVersion is the minimum fjord catalog schema version required
+	// by this entry (omitted when 0.1).
+	MinCatalogVersion string `json:"min_catalog_version,omitempty"`
 }
 
 type catalogFile struct {
