@@ -5,6 +5,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -62,13 +63,14 @@ type catEntry struct {
 }
 
 type catalogFile struct {
-	CatalogName  string     `json:"catalog_name"`
-	FjordVersion string     `json:"fjord_version"`
-	Maintainer   string     `json:"maintainer"`
-	Icon         string     `json:"icon,omitempty"` // catalog branding, relative to this catalog's base URL like app icons
-	OS           []string   `json:"os,omitempty"`   // what every entry's image runs on, unless the entry says
-	Generated    string     `json:"generated"`
-	Apps         []catEntry `json:"apps"`
+	CatalogName  string      `json:"catalog_name"`
+	FjordVersion string      `json:"fjord_version"`
+	Maintainer   string      `json:"maintainer"`
+	Icon         string      `json:"icon,omitempty"` // catalog branding, relative to this catalog's base URL like app icons
+	OS           []string    `json:"os,omitempty"`   // what every entry's image runs on, unless the entry says
+	Generated    string      `json:"generated"`
+	Apps         []catEntry  `json:"apps"`
+	Bases        []BaseEntry `json:"bases,omitempty"`
 }
 
 // sourceIndex is <out>/sources.json: one entry per published catalog, so a
@@ -77,6 +79,7 @@ type sourceIndex struct {
 	Name    string `json:"name"`
 	Catalog string `json:"catalog"` // relative path to that source's catalog.json
 	Apps    int    `json:"apps"`
+	Bases   int    `json:"bases,omitempty"`
 }
 
 func main() {
@@ -131,61 +134,63 @@ func runSources(cfg Config, outDir, reposDir, versionsPath, appsCSV, onlySource 
 	// catalog.json, manifests/ and icons/, so every source is independently
 	// publishable and refreshable; <out>/sources.json lists them.
 	var index []sourceIndex
-	total, failed := 0, 0
+	total, totalBases, failed := 0, 0, 0
 	for _, src := range cfg.Sources {
 		if onlySource != "" && src.Name != onlySource {
-			if n := keptApps(filepath.Join(outDir, src.Name, "catalog.json")); n > 0 {
-				fmt.Printf("%-12s kept     %d apps\n", src.Name, n)
-				index = append(index, sourceIndex{Name: src.Name, Catalog: src.Name + "/catalog.json", Apps: n})
-				total += n
+			if nApps, nBases := keptCounts(filepath.Join(outDir, src.Name, "catalog.json")); nApps > 0 || nBases > 0 {
+				fmt.Printf("%-12s kept     %d apps, %d bases\n", src.Name, nApps, nBases)
+				index = append(index, sourceIndex{Name: src.Name, Catalog: src.Name + "/catalog.json", Apps: nApps, Bases: nBases})
+				total += nApps
+				totalBases += nBases
 				continue
 			}
 		}
-		n, err := buildSource(src, cfg.Catalog, outDir, reposDir, versionsPath, appsCSV)
+		nApps, nBases, err := buildSource(src, cfg.Catalog, outDir, reposDir, versionsPath, appsCSV)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "source %q: %v\n", src.Name, err)
 			failed++
 			continue
 		}
-		index = append(index, sourceIndex{Name: src.Name, Catalog: src.Name + "/catalog.json", Apps: n})
-		total += n
+		index = append(index, sourceIndex{Name: src.Name, Catalog: src.Name + "/catalog.json", Apps: nApps, Bases: nBases})
+		total += nApps
+		totalBases += nBases
 	}
-	if failed > 0 || total == 0 {
+	if failed > 0 || (total == 0 && totalBases == 0) {
 		// Never publish an empty or partial catalog as if it were real: a
 		// rate-limited clone or a typo'd --repos-dir must fail the run.
-		return fmt.Errorf("%d apps across %d sources (%d sources failed) -- refusing to write an empty/partial index", total, len(index), failed)
+		return fmt.Errorf("%d apps (%d bases) across %d sources (%d sources failed) -- refusing to write an empty/partial index", total, totalBases, len(index), failed)
 	}
 	data, _ := json.MarshalIndent(index, "", "  ")
 	if err := os.WriteFile(filepath.Join(outDir, "sources.json"), append(data, '\n'), 0o644); err != nil {
 		return fmt.Errorf("write sources.json: %w", err)
 	}
-	fmt.Printf("\n%d apps across %d source(s) -> %s\n", total, len(index), outDir)
+	fmt.Printf("\n%d apps (%d bases) across %d source(s) -> %s\n", total, totalBases, len(index), outDir)
 	return nil
 }
 
-// keptApps returns the app count in an already-built catalog.json, or 0 if
-// the file is absent or unreadable.
-func keptApps(catalogPath string) int {
+// keptCounts returns the app and base counts in an already-built catalog.json,
+// or 0, 0 if the file is absent or unreadable.
+func keptCounts(catalogPath string) (int, int) {
 	b, err := os.ReadFile(catalogPath)
 	if err != nil {
-		return 0
+		return 0, 0
 	}
 	var cat catalogFile
 	if json.Unmarshal(b, &cat) != nil {
-		return 0
+		return 0, 0
 	}
-	return len(cat.Apps)
+	return len(cat.Apps), len(cat.Bases)
 }
 
-// buildSource derives one source into <out>/<name>/ and returns its app count.
-func buildSource(src Source, top CatalogMeta, outRoot, reposDir, versionsPath, appsCSV string) (int, error) {
+// buildSource derives one source into <out>/<name>/ and returns its app and base counts.
+func buildSource(src Source, top CatalogMeta, outRoot, reposDir, versionsPath, appsCSV string) (int, int, error) {
 	outDir := filepath.Join(outRoot, src.Name)
 	manifestDir := filepath.Join(outDir, "manifests")
 	iconDir := filepath.Join(outDir, "icons")
 	for _, d := range []string{manifestDir, iconDir} {
 		os.RemoveAll(d)
 		if err := os.MkdirAll(d, 0o755); err != nil {
-			return 0, fmt.Errorf("mkdir: %w", err)
+			return 0, 0, fmt.Errorf("mkdir: %w", err)
 		}
 	}
 	meta := src.meta(top)
@@ -196,14 +201,23 @@ func buildSource(src Source, top CatalogMeta, outRoot, reposDir, versionsPath, a
 		Icon:         meta.Icon,
 		OS:           src.OS,
 		Generated:    time.Now().UTC().Format(time.RFC3339),
+		Apps:         []catEntry{},
+	}
+	if len(src.Bases) > 0 {
+		bases, err := loadBases(src.Bases...)
+		if err != nil {
+			return 0, 0, err
+		}
+		resolveBasesTags(context.Background(), bases)
+		cat.Bases = bases
 	}
 	prov, err := providerFor(src, reposDir, versionsPath, appsCSV)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	refs, err := prov.Discover()
 	if err != nil {
-		return 0, fmt.Errorf("discover: %w", err)
+		return 0, 0, fmt.Errorf("discover: %w", err)
 	}
 	var skipped []string
 	for _, ref := range refs {
@@ -233,18 +247,18 @@ func buildSource(src Source, top CatalogMeta, outRoot, reposDir, versionsPath, a
 		}
 		return cat.Apps[i].ID < cat.Apps[j].ID
 	})
-	if len(cat.Apps) == 0 {
-		return 0, fmt.Errorf("derived no apps (repos dir empty or unreadable?)")
+	if len(cat.Apps) == 0 && len(cat.Bases) == 0 {
+		return 0, 0, fmt.Errorf("derived no apps or bases (repos dir empty or unreadable?)")
 	}
 	data, _ := json.MarshalIndent(cat, "", "  ")
 	if err := os.WriteFile(filepath.Join(outDir, "catalog.json"), append(data, '\n'), 0o644); err != nil {
-		return 0, fmt.Errorf("write catalog: %w", err)
+		return 0, 0, fmt.Errorf("write catalog: %w", err)
 	}
-	fmt.Printf("%-12s %d derived, %d skipped\n", src.Name, len(cat.Apps), len(skipped))
+	fmt.Printf("%-12s %d derived (%d bases), %d skipped\n", src.Name, len(cat.Apps), len(cat.Bases), len(skipped))
 	for _, s := range skipped {
 		fmt.Println("  skip", s)
 	}
-	return len(cat.Apps), nil
+	return len(cat.Apps), len(cat.Bases), nil
 }
 
 func copyFile(src, dst string) error {
