@@ -137,6 +137,13 @@ entry:
 `class` is `service` (single image) or `stack` (multi-service; no
 `variants`, its images are pinned by its own variables).
 
+Optional per-app `requires` carries host capabilities (such as `linuxulator`)
+from `x-daemonless.requires`. Optional `min_catalog_version` (for example
+`"0.2"`) is auto-derived whenever a manifest uses features newer than `"0.1"`
+(such as `requires`), and can be raised explicitly via
+`x-daemonless.fjord.min_catalog_version`; older `fjord` binaries hide entries
+whose `min_catalog_version` exceeds what they support.
+
 ## Running locally
 
 ```sh

@@ -785,6 +785,53 @@ services:
 	if pd.xf.Requires != nil || catalogEntryFor(pd, "plain").Requires != nil {
 		t.Fatalf("plain app unexpectedly set requires: xf=%v entry=%v", pd.xf.Requires, catalogEntryFor(pd, "plain").Requires)
 	}
+	if pd.xf.MinCatalogVersion != "" || catalogEntryFor(pd, "plain").MinCatalogVersion != "" {
+		t.Fatalf("plain app unexpectedly set min_catalog_version: xf=%q entry=%q", pd.xf.MinCatalogVersion, catalogEntryFor(pd, "plain").MinCatalogVersion)
+	}
+	if d.xf.MinCatalogVersion != "0.2" || catalogEntryFor(d, "hybrid").MinCatalogVersion != "0.2" {
+		t.Fatalf("requires app min_catalog_version: xf=%q entry=%q, want 0.2", d.xf.MinCatalogVersion, catalogEntryFor(d, "hybrid").MinCatalogVersion)
+	}
+	if sd.xf.MinCatalogVersion != "0.2" || catalogEntryFor(sd, "hybrid-stack").MinCatalogVersion != "0.2" {
+		t.Fatalf("requires stack min_catalog_version: xf=%q entry=%q, want 0.2", sd.xf.MinCatalogVersion, catalogEntryFor(sd, "hybrid-stack").MinCatalogVersion)
+	}
+
+	// Explicit x-daemonless.fjord.min_catalog_version raises the floor and
+	// never lowers an auto-derived requirement.
+	explicitCompose := `name: future
+x-daemonless:
+  title: Future App
+  requires: [linuxulator]
+  fjord:
+    min_catalog_version: "0.3"
+services:
+  future:
+    image: ghcr.io/daemonless/future:latest
+`
+	fd, err := deriveManifest([]byte(explicitCompose), nil, t.TempDir(), "future", nil)
+	if err != nil {
+		t.Fatalf("derive future: %v", err)
+	}
+	if fd.xf.MinCatalogVersion != "0.3" || catalogEntryFor(fd, "future").MinCatalogVersion != "0.3" {
+		t.Fatalf("explicit min_catalog_version: xf=%q entry=%q, want 0.3", fd.xf.MinCatalogVersion, catalogEntryFor(fd, "future").MinCatalogVersion)
+	}
+
+	lowerCompose := `name: lower
+x-daemonless:
+  title: Lower Floor
+  requires: [linuxulator]
+  fjord:
+    min_catalog_version: "0.1"
+services:
+  lower:
+    image: ghcr.io/daemonless/lower:latest
+`
+	ld, err := deriveManifest([]byte(lowerCompose), nil, t.TempDir(), "lower", nil)
+	if err != nil {
+		t.Fatalf("derive lower: %v", err)
+	}
+	if ld.xf.MinCatalogVersion != "0.2" || catalogEntryFor(ld, "lower").MinCatalogVersion != "0.2" {
+		t.Fatalf("lower explicit min_catalog_version should keep 0.2: xf=%q entry=%q", ld.xf.MinCatalogVersion, catalogEntryFor(ld, "lower").MinCatalogVersion)
+	}
 }
 
 func TestDeriveCarriesFjordNotesOnly(t *testing.T) {
