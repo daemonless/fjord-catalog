@@ -88,7 +88,7 @@ func main() {
 	appsCSV := flag.String("apps", "all", "comma-separated app ids to derive, or \"all\" to scan every repo")
 	versionsPath := flag.String("versions", "", "optional versions JSON; when omitted, versions come from each repo's sbom.json")
 	sourcesPath := flag.String("sources", "sources.yaml", "catalog config (branding + sources); absent -> built-in daemonless default")
-	sourceFilter := flag.String("source", "", "derive only this named source from sources.yaml; keep existing <out>/<other>/ dirs if present")
+	sourceFilter := flag.String("source", "", "derive only these comma-separated source names from sources.yaml; keep existing <out>/<other>/ dirs if present")
 	dbuildPath := flag.String("dbuild", "", "path to the dbuild checkout (PYTHONPATH) for rendering AppJail bundles; default: <repos-dir>/dbuild if present")
 	flag.Parse()
 
@@ -113,20 +113,26 @@ func main() {
 	}
 }
 
-// runSources derives all configured sources (or onlySource when set, keeping
-// any other source whose <out>/<name>/catalog.json is already on disk) and
-// writes <out>/sources.json.
+// runSources derives all configured sources (or the comma-separated names in
+// onlySource when set, keeping any other source whose <out>/<name>/catalog.json
+// is already on disk) and writes <out>/sources.json.
 func runSources(cfg Config, outDir, reposDir, versionsPath, appsCSV, onlySource string) error {
-	if onlySource != "" {
-		found := false
+	var wantSource map[string]bool
+	if strings.TrimSpace(onlySource) != "" {
+		wantSource = make(map[string]bool)
+		known := make(map[string]bool, len(cfg.Sources))
 		for _, src := range cfg.Sources {
-			if src.Name == onlySource {
-				found = true
-				break
-			}
+			known[src.Name] = true
 		}
-		if !found {
-			return fmt.Errorf("source %q not found in config", onlySource)
+		for _, raw := range strings.Split(onlySource, ",") {
+			name := strings.TrimSpace(raw)
+			if name == "" {
+				continue
+			}
+			if !known[name] {
+				return fmt.Errorf("source %q not found in config", name)
+			}
+			wantSource[name] = true
 		}
 	}
 
@@ -136,7 +142,7 @@ func runSources(cfg Config, outDir, reposDir, versionsPath, appsCSV, onlySource 
 	var index []sourceIndex
 	total, totalBases, failed := 0, 0, 0
 	for _, src := range cfg.Sources {
-		if onlySource != "" && src.Name != onlySource {
+		if len(wantSource) > 0 && !wantSource[src.Name] {
 			if nApps, nBases := keptCounts(filepath.Join(outDir, src.Name, "catalog.json")); nApps > 0 || nBases > 0 {
 				fmt.Printf("%-12s kept     %d apps, %d bases\n", src.Name, nApps, nBases)
 				index = append(index, sourceIndex{Name: src.Name, Catalog: src.Name + "/catalog.json", Apps: nApps, Bases: nBases})

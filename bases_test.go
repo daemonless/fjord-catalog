@@ -185,3 +185,47 @@ func TestBasesOnlyProviderResolvesCleanTags(t *testing.T) {
 		t.Fatalf("debian first tag = %q, want stable-slim", cat.Bases[1].Tags[0])
 	}
 }
+
+func TestRunSourcesCommaSeparatedFilter(t *testing.T) {
+	orig := fetchBaseTagsFn
+	fetchBaseTagsFn = func(_ context.Context, _ string) ([]string, error) {
+		return []string{"latest"}, nil
+	}
+	defer func() { fetchBaseTagsFn = orig }()
+
+	dir := t.TempDir()
+	out := filepath.Join(dir, "out")
+	fbsdPath := filepath.Join(dir, "bases-freebsd.yaml")
+	linuxPath := filepath.Join(dir, "bases-linux.yaml")
+	os.WriteFile(fbsdPath, []byte("bases:\n  - id: base-rcd\n    name: Base RCD\n    repo: ghcr.io/daemonless/base-rcd\n    default_tag: latest\n"), 0o644)
+	os.WriteFile(linuxPath, []byte("bases:\n  - id: alpine\n    name: Alpine\n    repo: docker.io/library/alpine\n    default_tag: \"3\"\n"), 0o644)
+
+	// Seed an existing app catalog on disk to confirm it is kept untouched.
+	os.MkdirAll(filepath.Join(out, "daemonless"), 0o755)
+	seeded := []byte(`{"catalog_name":"daemonless","apps":[{"id":"radarr"}],"generated":"seeded"}`)
+	os.WriteFile(filepath.Join(out, "daemonless", "catalog.json"), seeded, 0o644)
+
+	cfg := Config{
+		Catalog: CatalogMeta{Name: "Catalog"},
+		Sources: []Source{
+			{Name: "daemonless", Provider: "daemonless"},
+			{Name: "bases-freebsd", Provider: "bases", Bases: BasesFiles{fbsdPath}},
+			{Name: "bases-linux", Provider: "bases", Bases: BasesFiles{linuxPath}},
+		},
+	}
+	if err := runSources(cfg, out, dir, "", "all", "bases-freebsd,bases-linux"); err != nil {
+		t.Fatalf("runSources multi-source: %v", err)
+	}
+	keptRaw, err := os.ReadFile(filepath.Join(out, "daemonless", "catalog.json"))
+	if err != nil || string(keptRaw) != string(seeded) {
+		t.Fatalf("seeded daemonless catalog was not preserved: %s (err=%v)", keptRaw, err)
+	}
+	for _, s := range []string{"bases-freebsd", "bases-linux"} {
+		if _, err := os.Stat(filepath.Join(out, s, "catalog.json")); err != nil {
+			t.Fatalf("expected %s/catalog.json to be derived: %v", s, err)
+		}
+	}
+	if err := runSources(cfg, out, dir, "", "all", "bases-freebsd,missing"); err == nil {
+		t.Fatal("expected error for unknown source in comma-separated filter")
+	}
+}
