@@ -23,7 +23,7 @@ on:
         type: string
         default: sources.yaml
       source:
-        description: single source name from sources.yaml to rebuild (empty = all; other sources are kept from the current Pages artifact)
+        description: comma-separated source name(s) from sources.yaml to rebuild (empty = all; other sources are kept from the current Pages artifact)
         type: string
         default: ""
       out:
@@ -68,6 +68,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: .fjord-catalog/go.mod
+          cache-dependency-path: .fjord-catalog/go.sum
 
       # dbuild renders each app's AppJail bundle (director.yml, Makejail,
       # template.conf, .env) into its manifest. Without it the catalog still
