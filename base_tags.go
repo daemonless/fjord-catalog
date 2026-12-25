@@ -17,7 +17,10 @@ import (
 	"time"
 )
 
-var fetchBaseTagsFn = fetchRegistryTags
+var (
+	fetchBaseTagsFn       = fetchBaseTags
+	officialImagesBaseURL = "https://raw.githubusercontent.com/docker-library/official-images/HEAD/library/"
+)
 
 var baseTagsHTTPClient = &http.Client{
 	Timeout: 20 * time.Second,
@@ -72,6 +75,105 @@ var (
 	regLinkNextRe  = regexp.MustCompile(`<([^>]+)>\s*;[^,]*rel="?next"?`)
 	regChallengeRe = regexp.MustCompile(`(\w+)="([^"]*)"`)
 )
+
+func fetchBaseTags(ctx context.Context, image string) ([]string, error) {
+	if lib := officialLibraryName(image); lib != "" {
+		if tags, err := fetchOfficialLibraryTags(ctx, lib); err == nil && len(tags) > 0 {
+			return tags, nil
+		}
+	}
+	return fetchRegistryTags(ctx, image)
+}
+
+func officialLibraryName(image string) string {
+	host, repo := splitRegistryImage(image)
+	if host == "registry-1.docker.io" && strings.HasPrefix(repo, "library/") {
+		name := strings.TrimPrefix(repo, "library/")
+		if name != "" && !strings.Contains(name, "/") {
+			return name
+		}
+	}
+	if host == "quay.io" && repo == "fedora/fedora" {
+		return "fedora"
+	}
+	return ""
+}
+
+func fetchOfficialLibraryTags(ctx context.Context, lib string) ([]string, error) {
+	u := strings.TrimRight(officialImagesBaseURL, "/") + "/" + url.PathEscape(lib)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := baseTagsHTTPClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("official-images %s: %s", lib, resp.Status)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, err
+	}
+	tags := parseOfficialLibraryTags(string(body))
+	if len(tags) == 0 {
+		return nil, fmt.Errorf("official-images %s: no tags found", lib)
+	}
+	return tags, nil
+}
+
+func isDevChannelToken(tok string) bool {
+	t := strings.ToLower(strings.TrimSpace(tok))
+	switch t {
+	case "devel", "rawhide", "experimental", "unstable", "testing", "rc-buggy":
+		return true
+	}
+	return strings.Contains(t, "kitten") || strings.Contains(t, "backports")
+}
+
+// parseOfficialLibraryTags extracts actively supported tags from a
+// docker-library/official-images manifest. When a stanza represents an
+// unreleased development channel (such as Ubuntu `27.04, tenacious, devel` or
+// Fedora `46, rawhide`), numeric version aliases on that stanza are skipped so
+// unreleased versions do not appear alongside stable releases.
+func parseOfficialLibraryTags(raw string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		var rest string
+		switch {
+		case strings.HasPrefix(line, "Tags:"):
+			rest = strings.TrimPrefix(line, "Tags:")
+		case strings.HasPrefix(line, "SharedTags:"):
+			rest = strings.TrimPrefix(line, "SharedTags:")
+		default:
+			continue
+		}
+		parts := strings.Split(rest, ",")
+		devStanza := false
+		for _, p := range parts {
+			if isDevChannelToken(p) {
+				devStanza = true
+				break
+			}
+		}
+		for _, p := range parts {
+			tok := strings.TrimSpace(p)
+			if tok == "" || seen[tok] {
+				continue
+			}
+			if devStanza && baseNumRe.MatchString(tok) {
+				continue
+			}
+			seen[tok] = true
+			out = append(out, tok)
+		}
+	}
+	return out
+}
 
 func fetchRegistryTags(ctx context.Context, image string) ([]string, error) {
 	host, repo := splitRegistryImage(image)
@@ -235,6 +337,7 @@ var (
 		"rolling":     8,
 		"edge":        9,
 		"rawhide":     10,
+		"devel":       11,
 	}
 
 	baseSuffixOrder = map[string]int{
@@ -343,7 +446,7 @@ func FilterBaseTags(tags []string, preferred string) []string {
 			}
 			pair := [2]int{m.maj, m.min}
 			if !topMinPairs[pair] {
-				if len(topMinPairs) >= 5 {
+				if len(topMinPairs) >= 8 {
 					continue
 				}
 				topMinPairs[pair] = true
@@ -388,8 +491,8 @@ func FilterBaseTags(tags []string, preferred string) []string {
 	for _, t := range named {
 		add(t)
 	}
-	if len(res) > 10 {
-		res = res[:10]
+	if len(res) > 12 {
+		res = res[:12]
 	}
 	if len(res) == 0 {
 		if preferred != "" {

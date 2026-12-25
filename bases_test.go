@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -227,5 +229,55 @@ func TestRunSourcesCommaSeparatedFilter(t *testing.T) {
 	}
 	if err := runSources(cfg, out, dir, "", "all", "bases-freebsd,missing"); err == nil {
 		t.Fatal("expected error for unknown source in comma-separated filter")
+	}
+}
+
+func TestOfficialLibraryTagsPreservesUbuntuLTSAndSkipsUnreleasedDevNumbers(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ubuntu":
+			w.Write([]byte(strings.Join([]string{
+				"Maintainers: Canonical",
+				"Tags: 22.04, jammy-20261214.1, jammy",
+				"Tags: 24.04, noble-20261214, noble",
+				"Tags: 26.04, resolute-20261123, resolute, latest",
+				"Tags: 26.10, stonking-20261117.1, stonking, rolling",
+				"Tags: 27.04, tenacious-20261214.1, tenacious, devel",
+			}, "\n")))
+		case "/fedora":
+			w.Write([]byte(strings.Join([]string{
+				"Tags: 43",
+				"Tags: 44",
+				"Tags: 45, latest",
+				"Tags: 46, rawhide",
+			}, "\n")))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	origURL := officialImagesBaseURL
+	officialImagesBaseURL = srv.URL
+	defer func() { officialImagesBaseURL = origURL }()
+
+	ubuntuRaw, err := fetchBaseTags(context.Background(), "docker.io/library/ubuntu")
+	if err != nil {
+		t.Fatalf("fetchBaseTags ubuntu: %v", err)
+	}
+	ubuntuTags := FilterBaseTags(ubuntuRaw, "latest")
+	wantUbuntu := []string{"latest", "26.10", "26.04", "24.04", "22.04", "rolling", "devel"}
+	if !slices.Equal(ubuntuTags, wantUbuntu) {
+		t.Fatalf("ubuntu tags = %v, want %v", ubuntuTags, wantUbuntu)
+	}
+
+	fedoraRaw, err := fetchBaseTags(context.Background(), "quay.io/fedora/fedora")
+	if err != nil {
+		t.Fatalf("fetchBaseTags fedora: %v", err)
+	}
+	fedoraTags := FilterBaseTags(fedoraRaw, "latest")
+	wantFedora := []string{"latest", "45", "44", "43", "rawhide"}
+	if !slices.Equal(fedoraTags, wantFedora) {
+		t.Fatalf("fedora tags = %v, want %v", fedoraTags, wantFedora)
 	}
 }
