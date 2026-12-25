@@ -90,6 +90,7 @@ type BaseEntry struct {
 	Group       string   `yaml:"group,omitempty" json:"group,omitempty"`
 	Repo        string   `yaml:"repo" json:"repo"`
 	Description string   `yaml:"description,omitempty" json:"description,omitempty"`
+	Recommended bool     `yaml:"recommended,omitempty" json:"recommended,omitempty"`
 	DefaultTag  string   `yaml:"default_tag,omitempty" json:"default_tag,omitempty"`
 	Tags        []string `yaml:"tags,omitempty" json:"tags,omitempty"`
 	OS          []string `yaml:"os,omitempty" json:"os,omitempty"`
