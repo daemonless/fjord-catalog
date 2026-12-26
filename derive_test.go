@@ -1035,3 +1035,88 @@ services:
 		})
 	}
 }
+
+func TestDeriveHardwareGPU(t *testing.T) {
+	compose := `name: birdnet-go
+x-daemonless:
+  title: BirdNET-Go
+  hardware:
+    gpu:
+      api: [openvino, opencl, openvino]
+      vendors: [Intel, intel]
+      reason: "  Hardware-accelerated OpenVINO inference  "
+      hint: "Enable OpenVINO GPU in Settings."
+      env:
+        BIRDNET_OPENVINO_GPU: "true"
+      services: [birdnet-go]
+services:
+  birdnet-go:
+    image: ghcr.io/daemonless/birdnet-go:latest
+    ports:
+      - 8080:8080
+`
+	d, err := deriveManifest([]byte(compose), nil, t.TempDir(), "birdnet-go", nil)
+	if err != nil {
+		t.Fatalf("derive birdnet-go: %v", err)
+	}
+	if d.xf.Hardware == nil || d.xf.Hardware.GPU == nil {
+		t.Fatalf("expected x-fjord.hardware.gpu to be carried through")
+	}
+	g := d.xf.Hardware.GPU
+	if g.Mode != "optional" {
+		t.Fatalf("mode = %q, want optional", g.Mode)
+	}
+	if strings.Join(g.API, ",") != "openvino,opencl" {
+		t.Fatalf("api = %v, want [openvino opencl]", g.API)
+	}
+	if strings.Join(g.Vendors, ",") != "intel" {
+		t.Fatalf("vendors = %v, want [intel]", g.Vendors)
+	}
+	if g.Reason != "Hardware-accelerated OpenVINO inference" {
+		t.Fatalf("reason = %q", g.Reason)
+	}
+	if g.Env["BIRDNET_OPENVINO_GPU"] != "true" {
+		t.Fatalf("env = %v", g.Env)
+	}
+	if strings.Join(g.Services, ",") != "birdnet-go" {
+		t.Fatalf("services = %v", g.Services)
+	}
+
+	stackCompose := `name: gpu-stack
+x-daemonless:
+  type: stack
+  title: GPU Stack
+  hardware:
+    gpu:
+      mode: required
+      vendors: [AMD, amd]
+services:
+  app:
+    image: ghcr.io/daemonless/app:latest
+`
+	sd, err := deriveManifest([]byte(stackCompose), nil, t.TempDir(), "gpu-stack", nil)
+	if err != nil {
+		t.Fatalf("derive gpu-stack: %v", err)
+	}
+	if sd.xf.Hardware == nil || sd.xf.Hardware.GPU == nil || sd.xf.Hardware.GPU.Mode != "required" {
+		t.Fatalf("stack hardware.gpu = %+v, want mode=required", sd.xf.Hardware)
+	}
+	if strings.Join(sd.xf.Hardware.GPU.Vendors, ",") != "amd" {
+		t.Fatalf("stack vendors = %v, want [amd]", sd.xf.Hardware.GPU.Vendors)
+	}
+
+	plainCompose := `name: plain
+x-daemonless:
+  title: Plain
+services:
+  plain:
+    image: ghcr.io/daemonless/plain:latest
+`
+	pd, err := deriveManifest([]byte(plainCompose), nil, t.TempDir(), "plain", nil)
+	if err != nil {
+		t.Fatalf("derive plain: %v", err)
+	}
+	if pd.xf.Hardware != nil {
+		t.Fatalf("plain app unexpectedly set hardware: %+v", pd.xf.Hardware)
+	}
+}
