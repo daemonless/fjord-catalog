@@ -171,6 +171,9 @@ type xDaemonless struct {
 	// Requires names host capabilities the app needs (for example
 	// "linuxulator"), carried through to x-fjord.requires and catalog.json.
 	Requires []string `yaml:"requires"`
+	// Hardware declares optional or required host device intent (for example
+	// hardware.gpu render nodes), carried through to x-fjord.hardware.
+	Hardware *hardware `yaml:"hardware"`
 }
 
 // parseDocs reads x-daemonless.docs tolerantly from the node, returning
@@ -349,9 +352,51 @@ type xFjord struct {
 	Provides map[string]any `yaml:"provides,omitempty"`
 	// Requires is x-daemonless.requires, normalized.
 	Requires []string `yaml:"requires,omitempty"`
+	// Hardware is x-daemonless.hardware, normalized.
+	Hardware *hardware `yaml:"hardware,omitempty"`
 	// MinCatalogVersion is the minimum fjord catalog schema version required
 	// to consume this manifest (omitted when 0.1).
 	MinCatalogVersion string `yaml:"min_catalog_version,omitempty"`
+}
+
+// hardware declares optional or required host device intent (x-fjord.hardware).
+type hardware struct {
+	GPU *gpuConfig `yaml:"gpu,omitempty"`
+}
+
+// gpuConfig declares how an app uses a host GPU (render nodes only).
+type gpuConfig struct {
+	Mode     string            `yaml:"mode,omitempty"`
+	API      []string          `yaml:"api,omitempty"`
+	Vendors  []string          `yaml:"vendors,omitempty"`
+	Reason   string            `yaml:"reason,omitempty"`
+	Hint     string            `yaml:"hint,omitempty"`
+	Env      map[string]string `yaml:"env,omitempty"`
+	Services []string          `yaml:"services,omitempty"`
+}
+
+func cleanHardware(h *hardware) *hardware {
+	if h == nil || h.GPU == nil {
+		return nil
+	}
+	g := *h.GPU
+	g.Mode = strings.ToLower(strings.TrimSpace(g.Mode))
+	if g.Mode == "" {
+		g.Mode = "optional"
+	}
+	g.Reason = strings.TrimSpace(g.Reason)
+	g.Hint = strings.TrimSpace(g.Hint)
+	g.Services = cleanRequires(g.Services)
+	g.API = cleanRequires(g.API)
+	lowerVendors := make([]string, len(g.Vendors))
+	for i, v := range g.Vendors {
+		lowerVendors[i] = strings.ToLower(v)
+	}
+	g.Vendors = cleanRequires(lowerVendors)
+	if len(g.Env) == 0 {
+		g.Env = nil
+	}
+	return &hardware{GPU: &g}
 }
 
 func parseCatalogVersion(v string) (int, int, bool) {
@@ -830,6 +875,7 @@ func deriveManifest(composeBytes, configBytes []byte, repoDir, id string, av *ap
 		Hostnames:         xd.Hostnames,
 		Provides:          xd.Provides,
 		Requires:          reqs,
+		Hardware:          cleanHardware(xd.Hardware),
 		MinCatalogVersion: minCatalogVersion(xd.Fjord.MinCatalogVersion, reqs),
 		Info: info{
 			// The id is the repo dir: it names the manifest + icon files and is

@@ -226,6 +226,7 @@ func deriveStackManifest(composeBytes []byte, xd xDaemonless, cfg imageConfig, r
 		Hostnames:         xd.Hostnames,
 		Provides:          xd.Provides,
 		Requires:          reqs,
+		Hardware:          cleanHardware(xd.Hardware),
 		MinCatalogVersion: minCatalogVersion(xd.Fjord.MinCatalogVersion, reqs),
 		Info: info{
 			ID:          id,
