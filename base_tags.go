@@ -323,7 +323,7 @@ var (
 	baseDateRe  = regexp.MustCompile(`(?:^|[-._])(19|20)\d{6}(?:$|[-._])`)
 	baseArchRe  = regexp.MustCompile(`(?i)-(amd64|arm64|aarch64|ppc64le|s390x|x86_64|armhf|armv7|i386|386|riscv64)$`)
 	baseNoiseRe = regexp.MustCompile(`(?i)(^sha256-|\.(sig|att|sbom)$|beta|alpha|rc\d|prerelease|snap|snapshot|nightly|kitten|backports|experimental|modular|branched|heisenbug|-RELEASE-|^\d+\.\d+p\d+$|^\d+\.\d+-[A-Za-z0-9]+-\d+\.\d+)`)
-	baseNumRe   = regexp.MustCompile(`^(\d+)(?:\.(\d+))?(?:-(latest|quarterly|slim|minimal))?$`)
+	baseNumRe   = regexp.MustCompile(`^(\d+)(?:\.(\d+))?(?:-(pkg-latest|pkg|latest|quarterly|slim|minimal))?$`)
 
 	baseNamedOrder = map[string]int{
 		"latest":      0,
@@ -341,11 +341,13 @@ var (
 	}
 
 	baseSuffixOrder = map[string]int{
-		"":          0,
-		"slim":      1,
-		"minimal":   1,
-		"latest":    2,
-		"quarterly": 3,
+		"":           0,
+		"slim":       1,
+		"minimal":    1,
+		"latest":     2,
+		"quarterly":  3,
+		"pkg":        4,
+		"pkg-latest": 5,
 	}
 )
 
@@ -356,10 +358,34 @@ type majorTag struct {
 }
 
 type minorTag struct {
-	maj int
-	min int
-	suf string
-	tag string
+	maj    int
+	min    int
+	minRaw string
+	suf    string
+	tag    string
+}
+
+func isUbuntuLTS(m minorTag) bool {
+	return m.maj >= 12 && m.maj <= 99 && m.maj%2 == 0 && m.minRaw == "04"
+}
+
+func isUbuntuSeries(majors []majorTag, minors []minorTag) bool {
+	if len(majors) > 0 || len(minors) < 2 {
+		return false
+	}
+	ltsCount := 0
+	for _, m := range minors {
+		if m.maj < 4 || m.maj > 99 || len(m.minRaw) != 2 {
+			return false
+		}
+		if m.minRaw != "04" && m.minRaw != "10" && m.minRaw != "06" {
+			return false
+		}
+		if isUbuntuLTS(m) {
+			ltsCount++
+		}
+	}
+	return ltsCount >= 1
 }
 
 // FilterBaseTags selects a clean, short, newest-first list of OS base image
@@ -390,7 +416,7 @@ func FilterBaseTags(tags []string, preferred string) []string {
 				if err != nil {
 					continue
 				}
-				minors = append(minors, minorTag{maj: maj, min: minv, suf: suf, tag: t})
+				minors = append(minors, minorTag{maj: maj, min: minv, minRaw: m[2], suf: suf, tag: t})
 			}
 			seen[t] = true
 			continue
@@ -424,8 +450,21 @@ func FilterBaseTags(tags []string, preferred string) []string {
 		outMaj = append(outMaj, m.tag)
 	}
 
+	hasLinuxVariantSuffix := false
+	for _, m := range majors {
+		if m.suf == "slim" || m.suf == "minimal" {
+			hasLinuxVariantSuffix = true
+			break
+		}
+	}
+
 	var outMin []string
-	if len(topMajNums) <= 1 {
+	// Include minor releases when the repo has 0 or 1 major channel (Alpine,
+	// Ubuntu, FreeBSD official), or up to 2 major channels on FreeBSD/Daemonless
+	// style numeric series (for example 14 + 15 + 15.1) so adding a second major
+	// does not drop point releases. Multi-major Linux distros with -slim/-minimal
+	// variants keep their concise major channels.
+	if len(topMajNums) <= 1 || (len(topMajNums) <= 2 && !hasLinuxVariantSuffix) {
 		sort.Slice(minors, func(i, j int) bool {
 			if minors[i].maj != minors[j].maj {
 				return minors[i].maj > minors[j].maj
@@ -439,19 +478,69 @@ func FilterBaseTags(tags []string, preferred string) []string {
 			}
 			return minors[i].suf < minors[j].suf
 		})
-		topMinPairs := map[[2]int]bool{}
-		for _, m := range minors {
-			if len(outMaj) > 0 && m.suf != "" {
-				continue
-			}
-			pair := [2]int{m.maj, m.min}
-			if !topMinPairs[pair] {
-				if len(topMinPairs) >= 8 {
+		if isUbuntuSeries(majors, minors) {
+			const (
+				maxLTSPairs          = 4
+				maxNewerInterimPairs = 1
+			)
+			ltsPairs := map[[2]int]bool{}
+			var newestLTS [2]int
+			for _, m := range minors {
+				if !isUbuntuLTS(m) {
 					continue
 				}
-				topMinPairs[pair] = true
+				pair := [2]int{m.maj, m.min}
+				if !ltsPairs[pair] {
+					if len(ltsPairs) >= maxLTSPairs {
+						continue
+					}
+					if len(ltsPairs) == 0 {
+						newestLTS = pair
+					}
+					ltsPairs[pair] = true
+				}
 			}
-			outMin = append(outMin, m.tag)
+			interimPairs := map[[2]int]bool{}
+			for _, m := range minors {
+				if isUbuntuLTS(m) {
+					continue
+				}
+				if m.maj < newestLTS[0] || (m.maj == newestLTS[0] && m.min <= newestLTS[1]) {
+					continue
+				}
+				pair := [2]int{m.maj, m.min}
+				if !interimPairs[pair] {
+					if len(interimPairs) >= maxNewerInterimPairs {
+						continue
+					}
+					interimPairs[pair] = true
+				}
+			}
+			for _, m := range minors {
+				pair := [2]int{m.maj, m.min}
+				if ltsPairs[pair] || interimPairs[pair] {
+					outMin = append(outMin, m.tag)
+				}
+			}
+		} else {
+			minPairLimit := 8
+			if len(topMajNums) == 2 {
+				minPairLimit = 4
+			}
+			topMinPairs := map[[2]int]bool{}
+			for _, m := range minors {
+				if len(outMaj) > 0 && m.suf != "" && m.suf != "pkg" && m.suf != "pkg-latest" {
+					continue
+				}
+				pair := [2]int{m.maj, m.min}
+				if !topMinPairs[pair] {
+					if len(topMinPairs) >= minPairLimit {
+						continue
+					}
+					topMinPairs[pair] = true
+				}
+				outMin = append(outMin, m.tag)
+			}
 		}
 	}
 

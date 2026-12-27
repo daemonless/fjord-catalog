@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -375,14 +376,39 @@ type gpuConfig struct {
 	Services []string          `yaml:"services,omitempty"`
 }
 
-func cleanHardware(h *hardware) *hardware {
+var validEnvNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+func validEnvName(s string) bool {
+	return validEnvNameRe.MatchString(s)
+}
+
+func cleanHardware(h *hardware) (*hardware, error) {
 	if h == nil || h.GPU == nil {
-		return nil
+		return nil, nil
 	}
 	g := *h.GPU
 	g.Mode = strings.ToLower(strings.TrimSpace(g.Mode))
 	if g.Mode == "" {
 		g.Mode = "optional"
+	}
+	switch g.Mode {
+	case "optional", "required":
+	default:
+		return nil, fmt.Errorf("hardware.gpu.mode: %q must be optional or required", g.Mode)
+	}
+	if len(g.Env) == 0 {
+		g.Env = nil
+	} else {
+		keys := make([]string, 0, len(g.Env))
+		for k := range g.Env {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if !validEnvName(k) {
+				return nil, fmt.Errorf("hardware.gpu.env: %q is not a valid environment variable name", k)
+			}
+		}
 	}
 	g.Reason = strings.TrimSpace(g.Reason)
 	g.Hint = strings.TrimSpace(g.Hint)
@@ -393,10 +419,7 @@ func cleanHardware(h *hardware) *hardware {
 		lowerVendors[i] = strings.ToLower(v)
 	}
 	g.Vendors = cleanRequires(lowerVendors)
-	if len(g.Env) == 0 {
-		g.Env = nil
-	}
-	return &hardware{GPU: &g}
+	return &hardware{GPU: &g}, nil
 }
 
 func parseCatalogVersion(v string) (int, int, bool) {
@@ -439,9 +462,9 @@ func compareCatalogVersion(a, b string) int {
 	return 0
 }
 
-func minCatalogVersion(explicit string, requires []string) string {
+func minCatalogVersion(explicit string, requires []string, hw *hardware) string {
 	ver := ""
-	if len(requires) > 0 {
+	if len(requires) > 0 || (hw != nil && hw.GPU != nil && hw.GPU.Mode == "required") {
 		ver = "0.2"
 	}
 	if s := strings.TrimSpace(explicit); s != "" {
@@ -867,6 +890,10 @@ func deriveManifest(composeBytes, configBytes []byte, repoDir, id string, av *ap
 
 	iconURL, logoSrc := resolveIcon(repoDir, id, xd.Icon)
 	reqs := cleanRequires(xd.Requires)
+	hw, err := cleanHardware(xd.Hardware)
+	if err != nil {
+		return nil, err
+	}
 	xf := xFjord{
 		Version: "0.1",
 		// Straight through: fjord resolves "default" and "private" at install,
@@ -875,8 +902,8 @@ func deriveManifest(composeBytes, configBytes []byte, repoDir, id string, av *ap
 		Hostnames:         xd.Hostnames,
 		Provides:          xd.Provides,
 		Requires:          reqs,
-		Hardware:          cleanHardware(xd.Hardware),
-		MinCatalogVersion: minCatalogVersion(xd.Fjord.MinCatalogVersion, reqs),
+		Hardware:          hw,
+		MinCatalogVersion: minCatalogVersion(xd.Fjord.MinCatalogVersion, reqs, hw),
 		Info: info{
 			// The id is the repo dir: it names the manifest + icon files and is
 			// what consumers dedupe on. A compose `name:` that differs (opencloud-
