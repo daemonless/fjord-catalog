@@ -75,7 +75,7 @@ func (o varOption) MarshalYAML() (any, error) {
 var (
 	validLevels   = map[string]bool{"primary": true, "options": true, "advanced": true}
 	validTypes    = map[string]bool{"string": true, "port": true, "path": true, "zfs_dataset": true, "secret": true, "image_tag": true, "public_url": true, "bool": true, "int": true, "choice": true, "size": true}
-	validFormats  = map[string]bool{"hex": true, "base64": true}
+	validFormats  = map[string]bool{"hex": true, "base64": true, "password": true}
 	sizeDefaultRe = regexp.MustCompile(`^[1-9][0-9]*[kmgtKMGT][bB]?$`)
 )
 
@@ -111,7 +111,7 @@ func (v *docEntry) UnmarshalYAML(n *yaml.Node) error {
 		return fmt.Errorf("type %q: invalid variable type", m.Type)
 	}
 	if m.Format != "" && !validFormats[m.Format] {
-		return fmt.Errorf("format %q: want hex or base64", m.Format)
+		return fmt.Errorf("format %q: want hex, base64, or password", m.Format)
 	}
 	v.Desc, v.Optional, v.Level = m.Desc, m.Optional, m.Level
 	v.PublicURL, v.Needs, v.BehindProxy = m.PublicURL.on, m.PublicURL.needs, m.BehindProxy

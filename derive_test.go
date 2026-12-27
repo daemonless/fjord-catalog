@@ -209,7 +209,7 @@ func TestDocsGenerateFalse(t *testing.T) {
 // `format: base64` under x-daemonless.docs.env carries through to x-fjord on
 // both single-image apps and multi-service stacks; unset secrets omit format.
 func TestDocsSecretFormat(t *testing.T) {
-	single := "name: app\nx-daemonless:\n  title: App\n  docs:\n    env:\n      ENCRYPTION_KEY:\n        desc: 32-byte key\n        format: base64\nservices:\n  app:\n    image: ghcr.io/daemonless/app:latest\n    environment:\n      - ENCRYPTION_KEY=\n      - OTHER_SECRET=\n    ports: [\"8080:8080\"]\n"
+	single := "name: app\nx-daemonless:\n  title: App\n  docs:\n    env:\n      ENCRYPTION_KEY:\n        desc: 32-byte key\n        format: base64\n      ADMIN_PASSWORD:\n        desc: Admin password\n        format: password\nservices:\n  app:\n    image: ghcr.io/daemonless/app:latest\n    environment:\n      - ENCRYPTION_KEY=\n      - ADMIN_PASSWORD=Complexpass#123\n      - OTHER_SECRET=\n    ports: [\"8080:8080\"]\n"
 	dir := t.TempDir()
 	_ = os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte(single), 0o644)
 	d, err := deriveManifest([]byte(single), nil, dir, "app", nil)
@@ -223,11 +223,14 @@ func TestDocsSecretFormat(t *testing.T) {
 	if v := got["ENCRYPTION_KEY"]; v.Type != "secret" || v.Format != "base64" {
 		t.Errorf("single ENCRYPTION_KEY = %+v, want secret with format: base64", v)
 	}
+	if v := got["ADMIN_PASSWORD"]; v.Type != "secret" || v.Format != "password" {
+		t.Errorf("single ADMIN_PASSWORD = %+v, want secret with format: password", v)
+	}
 	if v := got["OTHER_SECRET"]; v.Type != "secret" || v.Format != "" {
 		t.Errorf("single OTHER_SECRET = %+v, want secret with empty format", v)
 	}
-	if !strings.Contains(d.manifestYAML, "format: base64") {
-		t.Errorf("single manifestYAML missing format: base64:\n%s", d.manifestYAML)
+	if !strings.Contains(d.manifestYAML, "format: base64") || !strings.Contains(d.manifestYAML, "format: password") {
+		t.Errorf("single manifestYAML missing format: base64/password:\n%s", d.manifestYAML)
 	}
 
 	stackCompose := "name: app\nx-daemonless:\n  title: App\n  type: stack\n  docs:\n    env:\n      PASSWORD_ENCRYPTION_KEY:\n        desc: Base64 32-byte key\n        format: base64\nservices:\n  api:\n    image: ghcr.io/daemonless/app:latest\n    environment:\n      - PASSWORD_ENCRYPTION_KEY=${PASSWORD_ENCRYPTION_KEY}\n      - DB_PASSWORD=${DB_PASSWORD}\n  db:\n    image: ghcr.io/daemonless/postgres:17\n"
