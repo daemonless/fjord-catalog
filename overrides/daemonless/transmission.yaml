@@ -1,0 +1,6 @@
+source: https://github.com/daemonless/transmission/blob/main/root/daemonless/init.d/20-transmission-config
+why: "Setting PASS enables RPC authentication with USER (defaults to transmission)."
+login:
+  user_var: USER
+  user_default: transmission
+  password_var: PASS

@@ -1,0 +1,5 @@
+source: https://github.com/daemonless/calibre-web/blob/main/compose.yaml
+why: "Default admin login is admin / admin123; change it after signing in."
+login:
+  user: admin
+  password: admin123

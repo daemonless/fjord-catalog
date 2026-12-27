@@ -1,0 +1,5 @@
+source: https://github.com/daemonless/babybuddy/blob/main/compose.yaml
+why: "Web UI first login defaults to admin / admin (change it after signing in)."
+login:
+  user: admin
+  password: admin

@@ -1,0 +1,5 @@
+source: https://github.com/daemonless/clickhouse/blob/main/README.md
+why: "HTTP query console (/play) and metrics dashboard (/dashboard) sign in as default with CLICKHOUSE_PASSWORD."
+login:
+  user: default
+  password_var: CLICKHOUSE_PASSWORD

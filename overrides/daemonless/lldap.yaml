@@ -1,0 +1,5 @@
+source: https://github.com/daemonless/lldap/blob/main/root/daemonless/init.d/20-lldap
+why: "When LLDAP_LDAP_USER_PASS is unset, first start generates an admin password and logs '[lldap] Admin login: admin / ...'."
+login:
+  user: admin
+  note: "LLDAP logs the generated admin password once on first start: see Logs."

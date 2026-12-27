@@ -1,0 +1,5 @@
+source: https://github.com/daemonless/authelia-server/blob/main/root/daemonless/init.d/20-authelia-init
+why: "First start generates an admin password, logs it once, and saves it in /config/admin-password.txt."
+login:
+  user: admin
+  note: "Authelia logs the generated admin password once on first start (also saved in /config/admin-password.txt)."

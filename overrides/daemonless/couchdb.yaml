@@ -1,0 +1,6 @@
+source: https://github.com/daemonless/couchdb/blob/main/README.md
+why: "Fauxton web interface (/_utils/) uses the admin account from COUCHDB_USER and COUCHDB_PASSWORD."
+login:
+  user_var: COUCHDB_USER
+  user_default: admin
+  password_var: COUCHDB_PASSWORD

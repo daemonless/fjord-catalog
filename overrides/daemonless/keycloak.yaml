@@ -1,0 +1,7 @@
+source: https://github.com/daemonless/keycloak/blob/main/compose.yaml
+why: "Web UI listens on 8080 (WEB_PORT; cit uses command mode because production start requires KC_HOSTNAME); bootstrap admin comes from KC_BOOTSTRAP_ADMIN_USERNAME and KC_BOOTSTRAP_ADMIN_PASSWORD."
+web_port: ${WEB_PORT}
+login:
+  user_var: KC_BOOTSTRAP_ADMIN_USERNAME
+  user_default: admin
+  password_var: KC_BOOTSTRAP_ADMIN_PASSWORD

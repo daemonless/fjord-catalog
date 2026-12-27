@@ -1,0 +1,6 @@
+source: https://github.com/daemonless/radicale/blob/main/root/daemonless/init.d/20-radicale
+why: "Setting RADICALE_USER and RADICALE_PASSWORD enables htpasswd login in the initial config and writes the user hash."
+login:
+  user_var: RADICALE_USER
+  user_default: admin
+  password_var: RADICALE_PASSWORD

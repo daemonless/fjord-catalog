@@ -1,0 +1,6 @@
+source: https://github.com/daemonless/rustfs/blob/main/compose.yaml
+why: "Web console signs in with the root S3 credentials from RUSTFS_ACCESS_KEY and RUSTFS_SECRET_KEY."
+login:
+  user_var: RUSTFS_ACCESS_KEY
+  user_default: admin
+  password_var: RUSTFS_SECRET_KEY

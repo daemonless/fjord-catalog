@@ -1,0 +1,6 @@
+source: https://github.com/daemonless/netbox/blob/main/root/daemonless/init.d/20-netbox
+why: "First start creates a superuser from SUPERUSER_NAME and SUPERUSER_PASSWORD when both are set."
+login:
+  user_var: SUPERUSER_NAME
+  user_default: admin
+  password_var: SUPERUSER_PASSWORD

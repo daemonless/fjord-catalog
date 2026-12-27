@@ -1,0 +1,5 @@
+source: https://github.com/daemonless/bichon/blob/main/.daemonless/cit-check.sh
+why: "First-run admin account defaults to admin / admin@bichon and prompts for a password change."
+login:
+  user: admin
+  password: admin@bichon

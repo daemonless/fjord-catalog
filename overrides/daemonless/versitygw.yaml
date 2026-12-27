@@ -1,0 +1,6 @@
+source: https://github.com/daemonless/versitygw/blob/main/root/daemonless/libexec/versitygw
+why: "Web UI on 7071 signs in with ROOT_ACCESS_KEY_ID and ROOT_SECRET_ACCESS_KEY."
+login:
+  user_var: ROOT_ACCESS_KEY_ID
+  user_default: access
+  password_var: ROOT_SECRET_ACCESS_KEY

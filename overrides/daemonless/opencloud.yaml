@@ -1,0 +1,5 @@
+source: https://github.com/daemonless/opencloud/blob/main/compose.yaml
+why: "First start generates a random admin password and writes it to the logs and /config/config/opencloud.yaml."
+login:
+  user: admin
+  note: "OpenCloud generates a random admin password on first start: see Logs or /config/config/opencloud.yaml."
