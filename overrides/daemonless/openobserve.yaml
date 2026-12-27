@@ -1,0 +1,6 @@
+source: https://github.com/daemonless/openobserve/blob/main/compose.yaml
+why: "Admin account created on first start from ZO_ROOT_USER_EMAIL and ZO_ROOT_USER_PASSWORD."
+login:
+  user_var: ZO_ROOT_USER_EMAIL
+  user_default: root@example.com
+  password_var: ZO_ROOT_USER_PASSWORD
