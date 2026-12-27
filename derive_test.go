@@ -1081,6 +1081,72 @@ services:
 	if strings.Join(g.Services, ",") != "birdnet-go" {
 		t.Fatalf("services = %v", g.Services)
 	}
+	if d.xf.MinCatalogVersion != "" || catalogEntryFor(d, "birdnet-go").MinCatalogVersion != "" {
+		t.Fatalf("optional GPU app unexpectedly bumped min_catalog_version: xf=%q entry=%q", d.xf.MinCatalogVersion, catalogEntryFor(d, "birdnet-go").MinCatalogVersion)
+	}
+	if strings.Contains(d.manifestYAML, "min_catalog_version") {
+		t.Fatalf("optional GPU manifest YAML should omit min_catalog_version:\n%s", d.manifestYAML)
+	}
+
+	reqCompose := `name: gpu-app
+x-daemonless:
+  title: GPU App
+  hardware:
+    gpu:
+      mode: required
+      env:
+        _VALID_1: "yes"
+services:
+  gpu-app:
+    image: ghcr.io/daemonless/gpu-app:latest
+`
+	rd, err := deriveManifest([]byte(reqCompose), nil, t.TempDir(), "gpu-app", nil)
+	if err != nil {
+		t.Fatalf("derive gpu-app: %v", err)
+	}
+	if rd.xf.MinCatalogVersion != "0.2" || catalogEntryFor(rd, "gpu-app").MinCatalogVersion != "0.2" {
+		t.Fatalf("required GPU app min_catalog_version: xf=%q entry=%q, want 0.2", rd.xf.MinCatalogVersion, catalogEntryFor(rd, "gpu-app").MinCatalogVersion)
+	}
+
+	reqLowerCompose := `name: gpu-app-lower
+x-daemonless:
+  title: GPU App Lower
+  fjord:
+    min_catalog_version: "0.1"
+  hardware:
+    gpu:
+      mode: required
+services:
+  gpu-app-lower:
+    image: ghcr.io/daemonless/gpu-app-lower:latest
+`
+	rld, err := deriveManifest([]byte(reqLowerCompose), nil, t.TempDir(), "gpu-app-lower", nil)
+	if err != nil {
+		t.Fatalf("derive gpu-app-lower: %v", err)
+	}
+	if rld.xf.MinCatalogVersion != "0.2" || catalogEntryFor(rld, "gpu-app-lower").MinCatalogVersion != "0.2" {
+		t.Fatalf("required GPU with explicit 0.1 min_catalog_version: xf=%q entry=%q, want 0.2", rld.xf.MinCatalogVersion, catalogEntryFor(rld, "gpu-app-lower").MinCatalogVersion)
+	}
+
+	reqHigherCompose := `name: gpu-app-higher
+x-daemonless:
+  title: GPU App Higher
+  fjord:
+    min_catalog_version: "0.3"
+  hardware:
+    gpu:
+      mode: required
+services:
+  gpu-app-higher:
+    image: ghcr.io/daemonless/gpu-app-higher:latest
+`
+	rhd, err := deriveManifest([]byte(reqHigherCompose), nil, t.TempDir(), "gpu-app-higher", nil)
+	if err != nil {
+		t.Fatalf("derive gpu-app-higher: %v", err)
+	}
+	if rhd.xf.MinCatalogVersion != "0.3" || catalogEntryFor(rhd, "gpu-app-higher").MinCatalogVersion != "0.3" {
+		t.Fatalf("required GPU with explicit 0.3 min_catalog_version: xf=%q entry=%q, want 0.3", rhd.xf.MinCatalogVersion, catalogEntryFor(rhd, "gpu-app-higher").MinCatalogVersion)
+	}
 
 	stackCompose := `name: gpu-stack
 x-daemonless:
@@ -1104,6 +1170,28 @@ services:
 	if strings.Join(sd.xf.Hardware.GPU.Vendors, ",") != "amd" {
 		t.Fatalf("stack vendors = %v, want [amd]", sd.xf.Hardware.GPU.Vendors)
 	}
+	if sd.xf.MinCatalogVersion != "0.2" || catalogEntryFor(sd, "gpu-stack").MinCatalogVersion != "0.2" {
+		t.Fatalf("required GPU stack min_catalog_version: xf=%q entry=%q, want 0.2", sd.xf.MinCatalogVersion, catalogEntryFor(sd, "gpu-stack").MinCatalogVersion)
+	}
+
+	optStackCompose := `name: gpu-opt-stack
+x-daemonless:
+  type: stack
+  title: GPU Optional Stack
+  hardware:
+    gpu:
+      mode: optional
+services:
+  app:
+    image: ghcr.io/daemonless/app:latest
+`
+	osd, err := deriveManifest([]byte(optStackCompose), nil, t.TempDir(), "gpu-opt-stack", nil)
+	if err != nil {
+		t.Fatalf("derive gpu-opt-stack: %v", err)
+	}
+	if osd.xf.MinCatalogVersion != "" || catalogEntryFor(osd, "gpu-opt-stack").MinCatalogVersion != "" {
+		t.Fatalf("optional GPU stack unexpectedly bumped min_catalog_version: xf=%q entry=%q", osd.xf.MinCatalogVersion, catalogEntryFor(osd, "gpu-opt-stack").MinCatalogVersion)
+	}
 
 	plainCompose := `name: plain
 x-daemonless:
@@ -1118,5 +1206,103 @@ services:
 	}
 	if pd.xf.Hardware != nil {
 		t.Fatalf("plain app unexpectedly set hardware: %+v", pd.xf.Hardware)
+	}
+	if pd.xf.MinCatalogVersion != "" || catalogEntryFor(pd, "plain").MinCatalogVersion != "" {
+		t.Fatalf("plain app unexpectedly set min_catalog_version: xf=%q entry=%q", pd.xf.MinCatalogVersion, catalogEntryFor(pd, "plain").MinCatalogVersion)
+	}
+}
+
+func TestDeriveHardwareGPUValidationErrors(t *testing.T) {
+	cases := []struct {
+		name    string
+		compose string
+		wantErr string
+	}{
+		{
+			name: "invalid gpu mode on single service",
+			compose: `name: bad-mode
+x-daemonless:
+  title: Bad Mode
+  hardware:
+    gpu:
+      mode: mandatory
+services:
+  bad-mode:
+    image: ghcr.io/daemonless/bad-mode:latest
+`,
+			wantErr: "hardware.gpu.mode",
+		},
+		{
+			name: "invalid gpu mode on stack",
+			compose: `name: bad-mode-stack
+x-daemonless:
+  type: stack
+  title: Bad Mode Stack
+  hardware:
+    gpu:
+      mode: always
+services:
+  app:
+    image: ghcr.io/daemonless/app:latest
+`,
+			wantErr: "hardware.gpu.mode",
+		},
+		{
+			name: "invalid gpu env name starting with digit",
+			compose: `name: bad-env-digit
+x-daemonless:
+  title: Bad Env
+  hardware:
+    gpu:
+      mode: optional
+      env:
+        123BAD: "1"
+services:
+  bad-env-digit:
+    image: ghcr.io/daemonless/bad-env-digit:latest
+`,
+			wantErr: "hardware.gpu.env",
+		},
+		{
+			name: "invalid gpu env name with hyphen on stack",
+			compose: `name: bad-env-hyphen
+x-daemonless:
+  type: stack
+  title: Bad Env Stack
+  hardware:
+    gpu:
+      mode: required
+      env:
+        GPU-ENABLE: "true"
+services:
+  app:
+    image: ghcr.io/daemonless/app:latest
+`,
+			wantErr: "hardware.gpu.env",
+		},
+		{
+			name: "empty gpu env name",
+			compose: `name: bad-env-empty
+x-daemonless:
+  title: Bad Env Empty
+  hardware:
+    gpu:
+      env:
+        "": "true"
+services:
+  bad-env-empty:
+    image: ghcr.io/daemonless/bad-env-empty:latest
+`,
+			wantErr: "hardware.gpu.env",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := deriveManifest([]byte(tc.compose), nil, t.TempDir(), "test-app", nil)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("deriveManifest err = %v, want substring %q", err, tc.wantErr)
+			}
+		})
 	}
 }

@@ -217,6 +217,10 @@ func deriveStackManifest(composeBytes []byte, xd xDaemonless, cfg imageConfig, r
 
 	iconURL, logoSrc := resolveIcon(repoDir, id, xd.Icon)
 	reqs := cleanRequires(xd.Requires)
+	hw, err := cleanHardware(xd.Hardware)
+	if err != nil {
+		return nil, err
+	}
 	xf := xFjord{
 		Version: "0.1",
 		// A multi-service stack is exactly the case this exists for: it has a
@@ -226,8 +230,8 @@ func deriveStackManifest(composeBytes []byte, xd xDaemonless, cfg imageConfig, r
 		Hostnames:         xd.Hostnames,
 		Provides:          xd.Provides,
 		Requires:          reqs,
-		Hardware:          cleanHardware(xd.Hardware),
-		MinCatalogVersion: minCatalogVersion(xd.Fjord.MinCatalogVersion, reqs),
+		Hardware:          hw,
+		MinCatalogVersion: minCatalogVersion(xd.Fjord.MinCatalogVersion, reqs, hw),
 		Info: info{
 			ID:          id,
 			Name:        firstNonEmpty(xd.Title, id),
