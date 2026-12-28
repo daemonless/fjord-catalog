@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -221,8 +223,17 @@ func validateCatalogDir(dir string) []error {
 			mb, err := os.ReadFile(mp)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("%s: missing manifest %s: %w", app.ID, app.ManifestURL, err))
-			} else if err := validateComposeYAML(mb); err != nil {
-				errs = append(errs, fmt.Errorf("%s: %w", mp, err))
+			} else {
+				if err := validateComposeYAML(mb); err != nil {
+					errs = append(errs, fmt.Errorf("%s: %w", mp, err))
+				}
+				if app.ManifestSHA256 != "" {
+					sum := sha256.Sum256(mb)
+					got := hex.EncodeToString(sum[:])
+					if got != app.ManifestSHA256 {
+						errs = append(errs, fmt.Errorf("%s: manifest_sha256 mismatch (got %s, catalog has %s)", app.ID, got, app.ManifestSHA256))
+					}
+				}
 			}
 		}
 		if app.Icon != "" && !strings.Contains(app.Icon, "://") && !strings.HasPrefix(app.Icon, "/") {

@@ -46,6 +46,18 @@ on:
         description: comma-separated app ids to limit derivation (smoke builds)
         type: string
         default: all
+      verify-tags:
+        description: verify OCI image tags exist via registry HEAD requests (drop 404 variants)
+        type: boolean
+        default: true
+      max-drop-percent:
+        description: maximum percentage of previously published apps/bases allowed to disappear before failing (0 or 100 disables)
+        type: number
+        default: 10
+      sign:
+        description: sign published catalog.json and catalogs.json with keyless Sigstore cosign bundles
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -87,24 +99,34 @@ jobs:
       - name: Install dbuild runtime deps
         run: python3 -m pip install --quiet PyYAML jinja2
 
+      - name: Install cosign
+        if: ${{ inputs.sign }}
+        uses: sigstore/cosign-installer@v3
+
       - name: Derive catalogs
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           mkdir -p site
-          if [ -n "${{ inputs.source }}" ]; then
-            aid=$(gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=github-pages&per_page=1" \
-              --jq '.artifacts[] | select(.expired == false) | .id' 2>/dev/null | head -n1 || true)
-            if [ -n "$aid" ]; then
-              echo "Seeding site/ from github-pages artifact $aid"
-              gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/$aid/zip" > /tmp/pages.zip
-              unzip -q /tmp/pages.zip -d /tmp/pages
-              tar -xf /tmp/pages/artifact.tar -C site
-              rm -rf /tmp/pages.zip /tmp/pages
-            fi
+          aid=$(gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=github-pages&per_page=5" \
+            --jq '.artifacts[] | select(.expired == false) | .id' 2>/dev/null | head -n1 || true)
+          if [ -n "$aid" ]; then
+            echo "Seeding site/ from github-pages artifact $aid"
+            gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/$aid/zip" > /tmp/pages.zip
+            unzip -q /tmp/pages.zip -d /tmp/pages
+            tar -xf /tmp/pages/artifact.tar -C site
+            rm -rf /tmp/pages.zip /tmp/pages
+          elif [ -n "${{ inputs.source }}" ]; then
+            echo "ERROR: partial --source rebuild requested but no unexpired github-pages artifact was found; refusing to wipe sibling sources" >&2
+            exit 1
+          fi
+          EXTRA_ARGS="--max-drop-percent ${{ inputs.max-drop-percent }}"
+          if [ "${{ inputs.verify-tags }}" = "true" ]; then
+            EXTRA_ARGS="$EXTRA_ARGS --verify-tags"
           fi
           (cd .fjord-catalog && go run . \
             --strict \
+            $EXTRA_ARGS \
             --sources "${GITHUB_WORKSPACE}/${{ inputs.sources }}" \
             --source "${{ inputs.source }}" \
             --repos-dir "${GITHUB_WORKSPACE}/repos" \
@@ -131,6 +153,13 @@ jobs:
               [ -f "$base/icon.svg" ] && cp "$base/icon.svg" "${d%/}/icon.svg" && break
             done
           done
+          if [ "${{ inputs.sign }}" = "true" ]; then
+            for f in site/${{ inputs.out }}/*/catalog.json site/${{ inputs.out }}/catalogs.json; do
+              [ -f "$f" ] || continue
+              echo "Signing $f"
+              cosign sign-blob --yes --bundle "${f}.sigstore.json" "$f"
+            done
+          fi
           touch site/.nojekyll
           find site -maxdepth 3 -type d | sort
 

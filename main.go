@@ -6,6 +6,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -33,17 +35,18 @@ type catPart struct {
 }
 
 type catEntry struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Category    string `json:"category"`
-	Class       string `json:"class"`
-	Icon        string `json:"icon"`
-	Description string `json:"description,omitempty"`
-	UpstreamURL string `json:"upstream_url,omitempty"`
-	WebURL      string `json:"web_url,omitempty"`
-	Image       string `json:"image,omitempty"`
-	ManifestURL string `json:"manifest_url"`
-	Version     string `json:"version,omitempty"`
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	Category       string `json:"category"`
+	Class          string `json:"class"`
+	Icon           string `json:"icon"`
+	Description    string `json:"description,omitempty"`
+	UpstreamURL    string `json:"upstream_url,omitempty"`
+	WebURL         string `json:"web_url,omitempty"`
+	Image          string `json:"image,omitempty"`
+	ManifestURL    string `json:"manifest_url"`
+	ManifestSHA256 string `json:"manifest_sha256,omitempty"`
+	Version        string `json:"version,omitempty"`
 	// Architectures the image is built for, in Go/OCI spelling (amd64,
 	// arm64), from the repo's .daemonless/config.yaml `build.architectures`
 	// (absent = amd64 only, dbuild's default). fjord hides or flags apps the
@@ -84,6 +87,12 @@ type sourceIndex struct {
 	Bases   int    `json:"bases,omitempty"`
 }
 
+type buildOptions struct {
+	Strict         bool
+	VerifyTags     bool
+	MaxDropPercent int
+}
+
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "validate" {
 		os.Exit(runValidateCLI(os.Args[2:]))
@@ -97,6 +106,8 @@ func main() {
 	sourceFilter := flag.String("source", "", "derive only these comma-separated source names from sources.yaml; keep existing <out>/<other>/ dirs if present")
 	dbuildPath := flag.String("dbuild", "", "path to the dbuild checkout (PYTHONPATH) for rendering AppJail bundles; default: <repos-dir>/dbuild if present")
 	strict := flag.Bool("strict", false, "fail the build if sources.yaml, any emitted manifest, catalog.json, or referenced icon fails v1 schema validation")
+	verifyTags := flag.Bool("verify-tags", false, "verify OCI image tags exist in their registry via HEAD; drop 404 variants and skip 0-tag apps")
+	maxDropPercent := flag.Int("max-drop-percent", 10, "maximum percentage of previously published apps or bases allowed to disappear before failing (0 or 100 disables)")
 	flag.Parse()
 
 	// AppJail bundles are rendered by dbuild. Use --dbuild, else the sibling
@@ -126,7 +137,12 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err := runSources(cfg, *outDir, *reposDir, *versionsPath, *appsCSV, *sourceFilter, *strict); err != nil {
+	opts := buildOptions{
+		Strict:         *strict,
+		VerifyTags:     *verifyTags,
+		MaxDropPercent: *maxDropPercent,
+	}
+	if err := runSources(cfg, *outDir, *reposDir, *versionsPath, *appsCSV, *sourceFilter, opts); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -135,7 +151,7 @@ func main() {
 // runSources derives all configured sources (or the comma-separated names in
 // onlySource when set, keeping any other source whose <out>/<name>/catalog.json
 // is already on disk) and writes <out>/sources.json.
-func runSources(cfg Config, outDir, reposDir, versionsPath, appsCSV, onlySource string, strict bool) error {
+func runSources(cfg Config, outDir, reposDir, versionsPath, appsCSV, onlySource string, opts buildOptions) error {
 	var wantSource map[string]bool
 	if strings.TrimSpace(onlySource) != "" {
 		wantSource = make(map[string]bool)
@@ -170,7 +186,7 @@ func runSources(cfg Config, outDir, reposDir, versionsPath, appsCSV, onlySource 
 				continue
 			}
 		}
-		nApps, nBases, err := buildSource(src, cfg.Catalog, outDir, reposDir, versionsPath, appsCSV, strict)
+		nApps, nBases, err := buildSource(src, cfg.Catalog, outDir, reposDir, versionsPath, appsCSV, opts)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "source %q: %v\n", src.Name, err)
 			failed++
@@ -208,8 +224,9 @@ func keptCounts(catalogPath string) (int, int) {
 }
 
 // buildSource derives one source into <out>/<name>/ and returns its app and base counts.
-func buildSource(src Source, top CatalogMeta, outRoot, reposDir, versionsPath, appsCSV string, strict bool) (int, int, error) {
+func buildSource(src Source, top CatalogMeta, outRoot, reposDir, versionsPath, appsCSV string, opts buildOptions) (int, int, error) {
 	outDir := filepath.Join(outRoot, src.Name)
+	prevCat := loadPrevCatalog(filepath.Join(outDir, "catalog.json"))
 	manifestDir := filepath.Join(outDir, "manifests")
 	iconDir := filepath.Join(outDir, "icons")
 	for _, d := range []string{manifestDir, iconDir} {
@@ -245,23 +262,35 @@ func buildSource(src Source, top CatalogMeta, outRoot, reposDir, versionsPath, a
 		return 0, 0, fmt.Errorf("discover: %w", err)
 	}
 	var skipped []string
+	var derived []*DerivedApp
 	for _, ref := range refs {
 		da, err := prov.Derive(ref)
 		if err != nil {
 			skipped = append(skipped, ref.ID+": "+err.Error())
 			continue
 		}
-		if err := os.WriteFile(filepath.Join(manifestDir, ref.ID+".yaml"), []byte(da.ManifestYAML), 0o644); err != nil {
-			skipped = append(skipped, ref.ID+": write "+err.Error())
+		derived = append(derived, da)
+	}
+	if opts.VerifyTags && len(derived) > 0 {
+		var dropped []string
+		derived, dropped = filterVerifiedApps(context.Background(), derived, nil)
+		skipped = append(skipped, dropped...)
+	}
+	for _, da := range derived {
+		manifestBytes := []byte(da.ManifestYAML)
+		if err := os.WriteFile(filepath.Join(manifestDir, da.Entry.ID+".yaml"), manifestBytes, 0o644); err != nil {
+			skipped = append(skipped, da.Entry.ID+": write "+err.Error())
 			continue
 		}
+		sum := sha256.Sum256(manifestBytes)
+		da.Entry.ManifestSHA256 = hex.EncodeToString(sum[:])
 		if da.IconSrc != "" {
-			if err := copyIcon(da.IconSrc, filepath.Join(iconDir, ref.ID+filepath.Ext(da.IconSrc)), ref.ID); err != nil {
-				fmt.Fprintf(os.Stderr, "  warn %s: copy logo: %v\n", ref.ID, err)
+			if err := copyIcon(da.IconSrc, filepath.Join(iconDir, da.Entry.ID+filepath.Ext(da.IconSrc)), da.Entry.ID); err != nil {
+				fmt.Fprintf(os.Stderr, "  warn %s: copy logo: %v\n", da.Entry.ID, err)
 			}
 		}
 		cat.Apps = append(cat.Apps, da.Entry)
-		fmt.Printf("%-12s derived  %-14s (%d vars, %d variants)\n", src.Name, ref.ID, da.Vars, len(da.Entry.Variants))
+		fmt.Printf("%-12s derived  %-14s (%d vars, %d variants)\n", src.Name, da.Entry.ID, da.Vars, len(da.Entry.Variants))
 	}
 	// Stable, case-insensitive: "code-server" sorts with the Cs, not after
 	// every capitalized name. Then id, so shared display names keep a fixed order.
@@ -280,6 +309,11 @@ func buildSource(src Source, top CatalogMeta, outRoot, reposDir, versionsPath, a
 	} else {
 		cat.Kind = "apps"
 	}
+	if appsCSV == "all" {
+		if err := checkDeletionRatchet(src.Name, prevCat, cat, opts.MaxDropPercent); err != nil {
+			return 0, 0, err
+		}
+	}
 	data, _ := json.MarshalIndent(cat, "", "  ")
 	if err := os.WriteFile(filepath.Join(outDir, "catalog.json"), append(data, '\n'), 0o644); err != nil {
 		return 0, 0, fmt.Errorf("write catalog: %w", err)
@@ -288,7 +322,7 @@ func buildSource(src Source, top CatalogMeta, outRoot, reposDir, versionsPath, a
 		for _, e := range errs {
 			fmt.Fprintf(os.Stderr, "  schema %s: %v\n", src.Name, e)
 		}
-		if strict {
+		if opts.Strict {
 			return 0, 0, fmt.Errorf("strict schema validation failed with %d error(s)", len(errs))
 		}
 	}

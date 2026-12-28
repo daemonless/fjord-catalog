@@ -166,7 +166,7 @@ func TestBasesOnlyProviderResolvesCleanTags(t *testing.T) {
 			Bases:    BasesFiles{basesPath},
 		}},
 	}
-	if err := runSources(cfg, out, dir, "", "all", "", true); err != nil {
+	if err := runSources(cfg, out, dir, "", "all", "", buildOptions{Strict: true}); err != nil {
 		t.Fatalf("runSources bases-only: %v", err)
 	}
 	raw, err := os.ReadFile(filepath.Join(out, "bases-linux", "catalog.json"))
@@ -218,7 +218,7 @@ func TestRunSourcesCommaSeparatedFilter(t *testing.T) {
 			{Name: "bases-linux", Provider: "bases", Bases: BasesFiles{linuxPath}},
 		},
 	}
-	if err := runSources(cfg, out, dir, "", "all", "bases-freebsd,bases-linux", true); err != nil {
+	if err := runSources(cfg, out, dir, "", "all", "bases-freebsd,bases-linux", buildOptions{Strict: true}); err != nil {
 		t.Fatalf("runSources multi-source: %v", err)
 	}
 	keptRaw, err := os.ReadFile(filepath.Join(out, "daemonless", "catalog.json"))
@@ -230,7 +230,7 @@ func TestRunSourcesCommaSeparatedFilter(t *testing.T) {
 			t.Fatalf("expected %s/catalog.json to be derived: %v", s, err)
 		}
 	}
-	if err := runSources(cfg, out, dir, "", "all", "bases-freebsd,missing", true); err == nil {
+	if err := runSources(cfg, out, dir, "", "all", "bases-freebsd,missing", buildOptions{Strict: true}); err == nil {
 		t.Fatal("expected error for unknown source in comma-separated filter")
 	}
 }

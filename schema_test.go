@@ -243,7 +243,39 @@ x-fjord:
 		t.Fatalf("expected validate CLI exit 0, got %d", code)
 	}
 
+	// Mismatched manifest_sha256 must fail directory validation.
+	badHashJSON := `{
+  "catalog_name": "Example",
+  "fjord_version": "0.1",
+  "kind": "apps",
+  "maintainer": "https://example.org",
+  "generated": "2026-12-28T12:00:00Z",
+  "apps": [
+    {
+      "id": "app",
+      "name": "App",
+      "category": "Utilities",
+      "class": "service",
+      "icon": "icons/app.svg",
+      "manifest_url": "manifests/app.yaml",
+      "manifest_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "variants": [
+        { "id": "latest", "label": "Latest", "image": "ghcr.io/example/app:latest" }
+      ]
+    }
+  ]
+}`
+	if err := os.WriteFile(filepath.Join(srcDir, "catalog.json"), []byte(badHashJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if errs := validateCatalogDir(srcDir); len(errs) == 0 {
+		t.Fatal("expected mismatched manifest_sha256 to fail validateCatalogDir")
+	}
+
 	// Removing a referenced relative icon must fail directory validation.
+	if err := os.WriteFile(filepath.Join(srcDir, "catalog.json"), []byte(catJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Remove(filepath.Join(srcDir, "icons", "app.svg")); err != nil {
 		t.Fatal(err)
 	}
