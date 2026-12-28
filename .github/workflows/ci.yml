@@ -33,7 +33,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          go run . --sources sources.yaml --repos-dir repos --dbuild "$PWD/.dbuild" --out out/v1 --apps radarr,sonarr,immich
+          go run . --strict --sources sources.yaml --repos-dir repos --dbuild "$PWD/.dbuild" --out out/v1 --apps radarr,sonarr,immich
+          go run . validate sources.yaml out/v1
           test -s out/v1/daemonless/catalog.json && test -s out/v1/sources.json
           grep -q '"manifest_url": "manifests/radarr.yaml"' out/v1/daemonless/catalog.json
           # radarr is appjail-enabled: its manifest must carry the director bundle

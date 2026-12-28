@@ -85,6 +85,10 @@ type sourceIndex struct {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "validate" {
+		os.Exit(runValidateCLI(os.Args[2:]))
+	}
+
 	reposDir := flag.String("repos-dir", "..", "directory containing the image repos (each a compose.yaml + .daemonless/config.yaml)")
 	outDir := flag.String("out", "out", "output root; each source is written to <out>/<source>/ plus <out>/sources.json")
 	appsCSV := flag.String("apps", "all", "comma-separated app ids to derive, or \"all\" to scan every repo")
@@ -92,6 +96,7 @@ func main() {
 	sourcesPath := flag.String("sources", "sources.yaml", "catalog config (branding + sources); absent -> built-in daemonless default")
 	sourceFilter := flag.String("source", "", "derive only these comma-separated source names from sources.yaml; keep existing <out>/<other>/ dirs if present")
 	dbuildPath := flag.String("dbuild", "", "path to the dbuild checkout (PYTHONPATH) for rendering AppJail bundles; default: <repos-dir>/dbuild if present")
+	strict := flag.Bool("strict", false, "fail the build if sources.yaml, any emitted manifest, catalog.json, or referenced icon fails v1 schema validation")
 	flag.Parse()
 
 	// AppJail bundles are rendered by dbuild. Use --dbuild, else the sibling
@@ -103,13 +108,25 @@ func main() {
 		}
 	}
 
+	if fileExists(*sourcesPath) {
+		if b, err := os.ReadFile(*sourcesPath); err == nil {
+			if err := validateSourcesYAML(b); err != nil {
+				if *strict {
+					fmt.Fprintf(os.Stderr, "config %s failed schema validation: %v\n", *sourcesPath, err)
+					os.Exit(1)
+				}
+				fmt.Fprintf(os.Stderr, "  warn config %s: schema validation: %v\n", *sourcesPath, err)
+			}
+		}
+	}
+
 	cfg, err := loadConfig(*sourcesPath)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "config:", err)
 		os.Exit(1)
 	}
 
-	if err := runSources(cfg, *outDir, *reposDir, *versionsPath, *appsCSV, *sourceFilter); err != nil {
+	if err := runSources(cfg, *outDir, *reposDir, *versionsPath, *appsCSV, *sourceFilter, *strict); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -118,7 +135,7 @@ func main() {
 // runSources derives all configured sources (or the comma-separated names in
 // onlySource when set, keeping any other source whose <out>/<name>/catalog.json
 // is already on disk) and writes <out>/sources.json.
-func runSources(cfg Config, outDir, reposDir, versionsPath, appsCSV, onlySource string) error {
+func runSources(cfg Config, outDir, reposDir, versionsPath, appsCSV, onlySource string, strict bool) error {
 	var wantSource map[string]bool
 	if strings.TrimSpace(onlySource) != "" {
 		wantSource = make(map[string]bool)
@@ -153,7 +170,7 @@ func runSources(cfg Config, outDir, reposDir, versionsPath, appsCSV, onlySource 
 				continue
 			}
 		}
-		nApps, nBases, err := buildSource(src, cfg.Catalog, outDir, reposDir, versionsPath, appsCSV)
+		nApps, nBases, err := buildSource(src, cfg.Catalog, outDir, reposDir, versionsPath, appsCSV, strict)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "source %q: %v\n", src.Name, err)
 			failed++
@@ -191,7 +208,7 @@ func keptCounts(catalogPath string) (int, int) {
 }
 
 // buildSource derives one source into <out>/<name>/ and returns its app and base counts.
-func buildSource(src Source, top CatalogMeta, outRoot, reposDir, versionsPath, appsCSV string) (int, int, error) {
+func buildSource(src Source, top CatalogMeta, outRoot, reposDir, versionsPath, appsCSV string, strict bool) (int, int, error) {
 	outDir := filepath.Join(outRoot, src.Name)
 	manifestDir := filepath.Join(outDir, "manifests")
 	iconDir := filepath.Join(outDir, "icons")
@@ -266,6 +283,14 @@ func buildSource(src Source, top CatalogMeta, outRoot, reposDir, versionsPath, a
 	data, _ := json.MarshalIndent(cat, "", "  ")
 	if err := os.WriteFile(filepath.Join(outDir, "catalog.json"), append(data, '\n'), 0o644); err != nil {
 		return 0, 0, fmt.Errorf("write catalog: %w", err)
+	}
+	if errs := validateCatalogDir(outDir); len(errs) > 0 {
+		for _, e := range errs {
+			fmt.Fprintf(os.Stderr, "  schema %s: %v\n", src.Name, e)
+		}
+		if strict {
+			return 0, 0, fmt.Errorf("strict schema validation failed with %d error(s)", len(errs))
+		}
 	}
 	fmt.Printf("%-12s %d derived (%d bases), %d skipped\n", src.Name, len(cat.Apps), len(cat.Bases), len(skipped))
 	for _, s := range skipped {

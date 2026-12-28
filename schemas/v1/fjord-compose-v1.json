@@ -1,0 +1,315 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fjord.daemonless.io/schemas/fjord-compose-v1.json",
+  "title": "Fjord Compose Manifest",
+  "description": "Schema for a compose.yaml file containing an x-fjord manifest block",
+  "type": "object",
+  "required": ["x-fjord"],
+  "properties": {
+    "x-fjord": {
+      "type": "object",
+      "required": ["version", "info"],
+      "properties": {
+        "version": {
+          "type": "string",
+          "enum": ["0.1"]
+        },
+        "info": {
+          "type": "object",
+          "required": ["id", "name", "description", "category", "class"],
+          "properties": {
+            "id": { "type": "string", "pattern": "^[a-z0-9._-]+$" },
+            "name": { "type": "string" },
+            "description": { "type": "string" },
+            "notes": { "type": "string" },
+            "category": { "type": "string" },
+            "class": { "type": "string", "enum": ["service", "stack", "part", "agent", "cli", "gui"] },
+            "icon": { "type": "string" },
+            "upstream_url": { "type": "string" },
+            "web_url": { "type": "string" },
+            "web_port": { "type": "string" },
+            "web_https": { "type": "boolean" },
+            "own_origin": { "type": "boolean" },
+            "name_env": {
+              "type": "object",
+              "additionalProperties": { "type": "string" }
+            },
+            "health_url": { "type": "string" },
+            "version": { "type": "string" },
+            "only_for_archs": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "requires": {
+              "deprecated": true,
+              "description": "Deprecated legacy field; use top-level x-fjord.requires.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                  "id": { "type": "string" },
+                  "optional": { "type": "boolean" },
+                  "reason": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "host": {
+          "type": "object",
+          "properties": {
+            "min_freebsd_version": { "type": "string" },
+            "vnet_required": { "type": "boolean" },
+            "vnet_bridge": { "type": "string" },
+            "devfs_rules": {
+              "type": "array",
+              "items": { "type": "string" }
+            }
+          }
+        },
+        "variables": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "type"],
+            "properties": {
+              "name": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+              "label": { "type": "string" },
+              "type": {
+                "type": "string",
+                "enum": ["string", "port", "path", "zfs_dataset", "secret", "image_tag", "public_url", "bool", "int", "choice", "size", "network_interface"]
+              },
+              "default": { "type": "string" },
+              "optional": { "type": "boolean" },
+              "generate": { "type": "boolean" },
+              "format": { "type": "string", "enum": ["hex", "base64", "password"] },
+              "needs": { "type": "string", "enum": ["domain"] },
+              "behind_proxy": { "type": "string" },
+              "image": { "type": "string" },
+              "on": { "type": "string" },
+              "off": { "type": "string" },
+              "min": { "type": "integer" },
+              "max": { "type": "integer" },
+              "options": {
+                "type": "array",
+                "items": {
+                  "oneOf": [
+                    { "type": "string" },
+                    {
+                      "type": "object",
+                      "required": ["value"],
+                      "properties": {
+                        "value": { "type": "string" },
+                        "label": { "type": "string" }
+                      }
+                    }
+                  ]
+                }
+              },
+              "level": { "type": "string", "enum": ["primary", "options", "advanced"] },
+              "description": { "type": "string" },
+              "zfs_properties": {
+                "type": "object",
+                "additionalProperties": { "type": "string" }
+              },
+              "host_permissions": {
+                "type": "object",
+                "properties": {
+                  "uid": { "type": "integer" },
+                  "gid": { "type": "integer" },
+                  "mode": { "type": "string", "pattern": "^[0-7]{3,4}$" }
+                }
+              }
+            }
+          }
+        },
+        "variants": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "label"],
+            "properties": {
+              "id": { "type": "string" },
+              "label": { "type": "string" },
+              "default": { "type": "boolean" },
+              "version": { "type": "string" },
+              "aliases": {
+                "type": "array",
+                "items": { "type": "string" }
+              }
+            }
+          }
+        },
+        "networking": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "requires": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "hardware": {
+          "type": "object",
+          "properties": {
+            "gpu": {
+              "type": "object",
+              "properties": {
+                "mode": { "type": "string", "enum": ["optional", "required"] },
+                "api": {
+                  "type": "array",
+                  "items": { "type": "string", "enum": ["vaapi", "opencl", "openvino", "vulkan", "cuda"] }
+                },
+                "vendors": {
+                  "type": "array",
+                  "items": { "type": "string", "enum": ["intel", "amd", "nvidia"] }
+                },
+                "reason": { "type": "string" },
+                "hint": { "type": "string" },
+                "env": {
+                  "type": "object",
+                  "additionalProperties": { "type": "string" }
+                },
+                "services": {
+                  "type": "array",
+                  "items": { "type": "string", "minLength": 1 }
+                }
+              }
+            }
+          }
+        },
+        "hostnames": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "login": {
+          "type": "object",
+          "properties": {
+            "user": { "type": "string" },
+            "password": { "type": "string" },
+            "note": { "type": "string" }
+          }
+        },
+        "provides": {
+          "type": "object",
+          "properties": {
+            "names": {
+              "type": "object",
+              "required": ["port", "key"],
+              "properties": {
+                "port": { "type": "integer" },
+                "key": { "type": "string" },
+                "setup_token": { "type": "string" },
+                "client_url": { "type": "string" },
+                "client_id": { "type": "string" },
+                "client_name": { "type": "string" }
+              }
+            }
+          }
+        },
+        "choices": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "label", "default", "options"],
+            "properties": {
+              "id": { "type": "string" },
+              "kind": { "type": "string", "enum": ["database", "part"] },
+              "label": { "type": "string" },
+              "doc": { "type": "string" },
+              "default": { "type": "string" },
+              "options": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["id"],
+                  "properties": {
+                    "id": { "type": "string" },
+                    "label": { "type": "string" },
+                    "doc": { "type": "string" },
+                    "env": {
+                      "type": "object",
+                      "additionalProperties": { "type": "string" }
+                    },
+                    "defaults": {
+                      "type": "object",
+                      "additionalProperties": { "type": "string" }
+                    },
+                    "secrets": {
+                      "type": "array",
+                      "items": { "type": "string" }
+                    },
+                    "services": { "type": "string" },
+                    "depends_on": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "array",
+                        "items": { "type": "string" }
+                      }
+                    },
+                    "drop": {
+                      "type": "array",
+                      "items": { "type": "string" }
+                    },
+                    "hostnames": {
+                      "type": "object",
+                      "additionalProperties": { "type": "string" }
+                    },
+                    "appjail": {
+                      "type": "object",
+                      "properties": {
+                        "director": { "type": "string" },
+                        "files": {
+                          "type": "object",
+                          "additionalProperties": { "type": "string" }
+                        },
+                        "hostnames": {
+                          "type": "object",
+                          "additionalProperties": { "type": "string" }
+                        }
+                      }
+                    },
+                    "ask": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": ["name"],
+                        "properties": {
+                          "name": { "type": "string" },
+                          "label": { "type": "string" },
+                          "default": { "type": "string" },
+                          "type": { "type": "string", "enum": ["string", "secret"] },
+                          "values": {
+                            "type": "object",
+                            "additionalProperties": { "type": "string" }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "appjail": {
+          "type": "object",
+          "properties": {
+            "director": { "type": "string" },
+            "makejail": { "type": "string" },
+            "template_conf": { "type": "string" },
+            "env_defaults": { "type": "string" },
+            "extras": {
+              "type": "object",
+              "additionalProperties": { "type": "string" }
+            }
+          }
+        },
+        "min_catalog_version": {
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+$"
+        }
+      }
+    }
+  }
+}
