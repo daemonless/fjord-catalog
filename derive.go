@@ -177,6 +177,11 @@ type xDaemonless struct {
 	// Hardware declares optional or required host device intent (for example
 	// hardware.gpu render nodes), carried through to x-fjord.hardware.
 	Hardware *hardware `yaml:"hardware"`
+	// Login, WebPort, and WebHTTPS declare compose-first login credentials and
+	// web endpoint overrides (taking precedence over overrides/daemonless/).
+	Login    *composeLogin `yaml:"login"`
+	WebPort  any           `yaml:"web_port"`
+	WebHTTPS *bool         `yaml:"web_https"`
 }
 
 // parseDocs reads x-daemonless.docs tolerantly from the node, returning
@@ -755,6 +760,16 @@ func deriveManifest(composeBytes, configBytes []byte, repoDir, id string, av *ap
 	if xd.Title == "" {
 		return nil, fmt.Errorf("no x-daemonless.title (not a catalog app)")
 	}
+	webPort, webDisabled, webHTTPS, err := parseComposeWeb(xd.WebPort, xd.WebHTTPS)
+	if err != nil {
+		return nil, err
+	}
+	webContainerPort := ""
+	if !webDisabled && webPort != "" && !strings.HasPrefix(webPort, "${") {
+		webContainerPort = webPort
+	} else if cfg.Cit.Port > 0 {
+		webContainerPort = fmt.Sprint(cfg.Cit.Port)
+	}
 	// Image repo comes from the compose itself -- no registry is assumed.
 	imageRepo := ""
 	if img := mapGet(svcNode, "image"); img != nil && img.Kind == yaml.ScalarNode {
@@ -788,7 +803,7 @@ func deriveManifest(composeBytes, configBytes []byte, repoDir, id string, av *ap
 			if proto != "" && proto != "tcp" {
 				name += "_" + strings.ToUpper(proto)
 			}
-			if num == fmt.Sprint(cfg.Cit.Port) || (cfg.Cit.Port == 0 && i == 0) {
+			if (webContainerPort != "" && num == webContainerPort) || (webContainerPort == "" && i == 0) {
 				name = "WEB_PORT"
 			}
 			label := "Port"
@@ -973,8 +988,22 @@ func deriveManifest(composeBytes, configBytes []byte, repoDir, id string, av *ap
 		Variants:  variants,
 	}
 	setWebEndpoint(&xf, cfg, repoDir)
-	applyWeb(&xf, dlOverrides[id])
-	if err := applyLogin(&xf, dlOverrides[id]); err != nil {
+	if !webDisabled && webPort == "" {
+		applyWeb(&xf, dlOverrides[id])
+	}
+	if webDisabled || webPort != "" || webHTTPS != nil {
+		applyComposeWeb(&xf, webPort, webDisabled, webHTTPS)
+	}
+	if cs, err := renderChoices(repoDir); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: %s: choices skipped: %v\n", id, err)
+	} else if len(cs) > 0 {
+		xf.Choices = cs
+	}
+	if xd.Login != nil {
+		if err := applyComposeLogin(&xf, xd.Login); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: %s: %v\n", id, err)
+		}
+	} else if err := applyLogin(&xf, dlOverrides[id]); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: %s: %v\n", id, err)
 	}
 	if len(cfg.Build.Architectures) > 0 {
@@ -987,11 +1016,6 @@ func deriveManifest(composeBytes, configBytes []byte, repoDir, id string, av *ap
 		fmt.Fprintf(os.Stderr, "warning: %s: appjail bundle skipped: %v\n", id, err)
 	} else if bundle != nil {
 		xf.Appjail = bundle
-	}
-	if cs, err := renderChoices(repoDir); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: %s: choices skipped: %v\n", id, err)
-	} else if len(cs) > 0 {
-		xf.Choices = cs
 	}
 
 	// Attach x-fjord to the compose root and marshal. The MANIFEST copy drops
