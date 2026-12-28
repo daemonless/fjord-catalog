@@ -322,6 +322,8 @@ func registryNextLink(current, link string) string {
 var (
 	baseDateRe  = regexp.MustCompile(`(?:^|[-._])(19|20)\d{6}(?:$|[-._])`)
 	baseArchRe  = regexp.MustCompile(`(?i)-(amd64|arm64|aarch64|ppc64le|s390x|x86_64|armhf|armv7|i386|386|riscv64)$`)
+	baseSnapRe  = regexp.MustCompile(`^(\d+)\.snap$`)
+	basePreRe   = regexp.MustCompile(`^(\d+)\.(\d+)\.(rc|beta)(\d+)$`)
 	baseNoiseRe = regexp.MustCompile(`(?i)(^sha256-|\.(sig|att|sbom)$|beta|alpha|rc\d|prerelease|snap|snapshot|nightly|kitten|backports|experimental|modular|branched|heisenbug|-RELEASE-|^\d+\.\d+p\d+$|^\d+\.\d+-[A-Za-z0-9]+-\d+\.\d+)`)
 	baseNumRe   = regexp.MustCompile(`^(\d+)(?:\.(\d+))?(?:-(pkg-latest|pkg|latest|quarterly|slim|minimal))?$`)
 
@@ -365,6 +367,19 @@ type minorTag struct {
 	tag    string
 }
 
+type preTag struct {
+	maj  int
+	min  int
+	isRC bool
+	num  int
+	tag  string
+}
+
+type snapTag struct {
+	maj int
+	tag string
+}
+
 func isUbuntuLTS(m minorTag) bool {
 	return m.maj >= 12 && m.maj <= 99 && m.maj%2 == 0 && m.minRaw == "04"
 }
@@ -394,13 +409,36 @@ func FilterBaseTags(tags []string, preferred string) []string {
 	var majors []majorTag
 	var minors []minorTag
 	var named []string
+	var snaps []snapTag
+	var pres []preTag
+	maxFinalMinor := map[int]int{}
 	seen := map[string]bool{}
 
 	for _, t := range tags {
 		if t == "" || seen[t] {
 			continue
 		}
-		if baseDateRe.MatchString(t) || baseArchRe.MatchString(t) || baseNoiseRe.MatchString(t) {
+		if baseDateRe.MatchString(t) || baseArchRe.MatchString(t) {
+			continue
+		}
+		if m := baseSnapRe.FindStringSubmatch(t); m != nil {
+			if maj, err := strconv.Atoi(m[1]); err == nil && maj <= 2000 {
+				snaps = append(snaps, snapTag{maj: maj, tag: t})
+				seen[t] = true
+			}
+			continue
+		}
+		if m := basePreRe.FindStringSubmatch(t); m != nil {
+			maj, err1 := strconv.Atoi(m[1])
+			minv, err2 := strconv.Atoi(m[2])
+			num, err3 := strconv.Atoi(m[4])
+			if err1 == nil && err2 == nil && err3 == nil && maj <= 2000 {
+				pres = append(pres, preTag{maj: maj, min: minv, isRC: m[3] == "rc", num: num, tag: t})
+				seen[t] = true
+			}
+			continue
+		}
+		if baseNoiseRe.MatchString(t) {
 			continue
 		}
 		if m := baseNumRe.FindStringSubmatch(t); m != nil {
@@ -417,6 +455,11 @@ func FilterBaseTags(tags []string, preferred string) []string {
 					continue
 				}
 				minors = append(minors, minorTag{maj: maj, min: minv, minRaw: m[2], suf: suf, tag: t})
+				if suf == "" {
+					if cur, ok := maxFinalMinor[maj]; !ok || minv > cur {
+						maxFinalMinor[maj] = minv
+					}
+				}
 			}
 			seen[t] = true
 			continue
@@ -559,6 +602,51 @@ func FilterBaseTags(tags []string, preferred string) []string {
 		return named[i] < named[j]
 	})
 
+	// Active unreleased prereleases (only for point-release repos without bare
+	// major tags, such as FreeBSD official images): pick the newest rc/beta for
+	// each X.Y newer than the latest final release in major X.
+	var outPre []string
+	if len(majors) == 0 && len(pres) > 0 {
+		bestPre := map[[2]int]preTag{}
+		for _, p := range pres {
+			if maxMin, ok := maxFinalMinor[p.maj]; ok && p.min <= maxMin {
+				continue
+			}
+			pair := [2]int{p.maj, p.min}
+			cur, ok := bestPre[pair]
+			if !ok || (p.isRC && !cur.isRC) || (p.isRC == cur.isRC && p.num > cur.num) {
+				bestPre[pair] = p
+			}
+		}
+		var chosen []preTag
+		for _, p := range bestPre {
+			chosen = append(chosen, p)
+		}
+		sort.Slice(chosen, func(i, j int) bool {
+			if chosen[i].maj != chosen[j].maj {
+				return chosen[i].maj > chosen[j].maj
+			}
+			return chosen[i].min > chosen[j].min
+		})
+		for i, p := range chosen {
+			if i >= 2 {
+				break
+			}
+			outPre = append(outPre, p.tag)
+		}
+	}
+
+	sort.Slice(snaps, func(i, j int) bool {
+		return snaps[i].maj > snaps[j].maj
+	})
+	var outSnaps []string
+	for i, s := range snaps {
+		if i >= 3 {
+			break
+		}
+		outSnaps = append(outSnaps, s.tag)
+	}
+
 	var res []string
 	added := map[string]bool{}
 	add := func(t string) {
@@ -578,6 +666,12 @@ func FilterBaseTags(tags []string, preferred string) []string {
 		add(t)
 	}
 	for _, t := range named {
+		add(t)
+	}
+	for _, t := range outPre {
+		add(t)
+	}
+	for _, t := range outSnaps {
 		add(t)
 	}
 	if len(res) > 12 {

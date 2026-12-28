@@ -65,6 +65,7 @@ type catEntry struct {
 type catalogFile struct {
 	CatalogName  string      `json:"catalog_name"`
 	FjordVersion string      `json:"fjord_version"`
+	Kind         string      `json:"kind,omitempty"`
 	Maintainer   string      `json:"maintainer"`
 	Icon         string      `json:"icon,omitempty"` // catalog branding, relative to this catalog's base URL like app icons
 	OS           []string    `json:"os,omitempty"`   // what every entry's image runs on, unless the entry says
@@ -255,6 +256,11 @@ func buildSource(src Source, top CatalogMeta, outRoot, reposDir, versionsPath, a
 	})
 	if len(cat.Apps) == 0 && len(cat.Bases) == 0 {
 		return 0, 0, fmt.Errorf("derived no apps or bases (repos dir empty or unreadable?)")
+	}
+	if len(cat.Apps) == 0 && len(cat.Bases) > 0 {
+		cat.Kind = "bases"
+	} else {
+		cat.Kind = "apps"
 	}
 	data, _ := json.MarshalIndent(cat, "", "  ")
 	if err := os.WriteFile(filepath.Join(outDir, "catalog.json"), append(data, '\n'), 0o644); err != nil {

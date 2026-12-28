@@ -81,13 +81,25 @@ func TestFilterBaseTags(t *testing.T) {
 			want: []string{"latest", "base", "base-devel"},
 		},
 		{
-			name: "freebsd official drops snaps betas rcs and patch tags",
+			name: "freebsd official keeps rolling snaps and drops released betas rcs and patch tags",
 			raw: []string{
-				"15.snap", "15.snap20250515052010", "15.2.beta1", "15.2.rc1", "15.2",
+				"16.snap", "15.snap", "14.snap", "13.snap",
+				"15.snap20250515052010", "15.2.beta1", "15.2.rc1", "15.2",
 				"15.1", "15.0", "14.5", "14.4", "14.2p0",
 			},
 			pref: "",
-			want: []string{"15.2", "15.1", "15.0", "14.5", "14.4"},
+			want: []string{"15.2", "15.1", "15.0", "14.5", "14.4", "16.snap", "15.snap", "14.snap"},
+		},
+		{
+			name: "freebsd official keeps active unreleased rc or beta and drops released or older ones",
+			raw: []string{
+				"15.3.beta1", "15.3.rc1", "15.3.rc2",
+				"15.2.rc1", "15.2", "15.1",
+				"14.5.beta1", "14.5.beta2", "14.4", "14.0.beta1",
+				"16.snap", "15.snap", "15.snap20261201",
+			},
+			pref: "",
+			want: []string{"15.2", "15.1", "14.4", "15.3.rc2", "14.5.beta2", "16.snap", "15.snap"},
 		},
 		{
 			name: "daemonless preserves pkg and pkg-latest suffixes on major and minor tags",

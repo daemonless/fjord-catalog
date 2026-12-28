@@ -41,7 +41,7 @@ func deriveStackManifest(composeBytes []byte, xd xDaemonless, cfg imageConfig, r
 		return nil, fmt.Errorf("compose is not a mapping")
 	}
 	root := doc.Content[0]
-	envDocs, _, _ := parseDocs(mapGet(mapGet(root, "x-daemonless"), "docs"))
+	envDocs, _, _ := parseDocs(mapGet(mapGet(root, "x-daemonless"), "docs"), id)
 	root.Content = dropKey(root.Content, "x-daemonless")
 	// A service behind a compose profile is a part the stack offers, not
 	// part of the default install (immich's public proxy); fjord cannot
@@ -237,9 +237,10 @@ func deriveStackManifest(composeBytes []byte, xd xDaemonless, cfg imageConfig, r
 			Name:        firstNonEmpty(xd.Title, id),
 			Description: xd.Description,
 			Notes:       strings.TrimSpace(xd.Fjord.Notes),
-			Category:    xd.Category,
+			Category:    canonicalCategory(xd.Category),
 			UpstreamURL: xd.UpstreamURL,
 			WebURL:      xd.WebURL,
+			OwnOrigin:   xd.OwnOrigin,
 			Class:       class,
 			Icon:        iconURL,
 			Version:     appVer,
@@ -261,7 +262,7 @@ func deriveStackManifest(composeBytes []byte, xd xDaemonless, cfg imageConfig, r
 	if err := applyLogin(&xf, dlOverrides[id]); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: %s: %v\n", id, err)
 	}
-	if primaryImage && len(cfg.Build.Architectures) > 0 {
+	if len(cfg.Build.Architectures) > 0 {
 		xf.Info.OnlyForArchs = cfg.Build.Architectures
 	}
 
