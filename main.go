@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -238,7 +239,7 @@ func buildSource(src Source, top CatalogMeta, outRoot, reposDir, versionsPath, a
 			continue
 		}
 		if da.IconSrc != "" {
-			if err := copyFile(da.IconSrc, filepath.Join(iconDir, ref.ID+filepath.Ext(da.IconSrc))); err != nil {
+			if err := copyIcon(da.IconSrc, filepath.Join(iconDir, ref.ID+filepath.Ext(da.IconSrc)), ref.ID); err != nil {
 				fmt.Fprintf(os.Stderr, "  warn %s: copy logo: %v\n", ref.ID, err)
 			}
 		}
@@ -273,10 +274,27 @@ func buildSource(src Source, top CatalogMeta, outRoot, reposDir, versionsPath, a
 	return len(cat.Apps), len(cat.Bases), nil
 }
 
-func copyFile(src, dst string) error {
+const maxIconWarnBytes = 64 * 1024
+
+// svgDoctypeRe strips legacy XML DOCTYPE declarations (with or without an
+// internal subset) from copied SVG icons so strict downstream consumers do not
+// reject them as unsafe XML.
+var svgDoctypeRe = regexp.MustCompile(`(?is)<!DOCTYPE\s+[^>\[]*(?:\[[^\]]*\])?\s*>\s*`)
+
+func sanitizeSVG(b []byte) []byte {
+	return svgDoctypeRe.ReplaceAll(b, nil)
+}
+
+func copyIcon(src, dst, id string) error {
 	b, err := os.ReadFile(src)
 	if err != nil {
 		return err
+	}
+	if strings.EqualFold(filepath.Ext(dst), ".svg") {
+		b = sanitizeSVG(b)
+	}
+	if len(b) > maxIconWarnBytes {
+		fmt.Fprintf(os.Stderr, "  warn %s: icon %s is %d KiB (>64 KiB)\n", id, filepath.Base(dst), (len(b)+1023)/1024)
 	}
 	return os.WriteFile(dst, b, 0o644)
 }
