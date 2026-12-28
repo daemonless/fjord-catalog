@@ -262,9 +262,6 @@ func deriveStackManifest(composeBytes []byte, xd xDaemonless, cfg imageConfig, r
 			xf.Info.WebPort = pub
 		}
 	}
-	if !webDisabled && webPort == "" {
-		applyWeb(&xf, dlOverrides[id])
-	}
 	if webDisabled || webPort != "" || webHTTPS != nil {
 		applyComposeWeb(&xf, webPort, webDisabled, webHTTPS)
 	}
@@ -277,8 +274,6 @@ func deriveStackManifest(composeBytes []byte, xd xDaemonless, cfg imageConfig, r
 		if err := applyComposeLogin(&xf, xd.Login); err != nil {
 			fmt.Fprintf(os.Stderr, "warning: %s: %v\n", id, err)
 		}
-	} else if err := applyLogin(&xf, dlOverrides[id]); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: %s: %v\n", id, err)
 	}
 	if len(cfg.Build.Architectures) > 0 {
 		xf.Info.OnlyForArchs = cfg.Build.Architectures
