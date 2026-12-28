@@ -1309,3 +1309,113 @@ services:
 		})
 	}
 }
+
+func TestSBOMVersionsExactVariantLookup(t *testing.T) {
+	repos := t.TempDir()
+	appDir := filepath.Join(repos, "sample")
+	if err := os.MkdirAll(appDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sbom := `{
+  "tags": {
+    "latest": {"app_version": "5.1.0"},
+    "latest-amd64": {"app_version": "5.0.0-old"},
+    "develop": {"app_version": "5.2.0-dev"},
+    "nightly": {"app_version": "5.3.0-nightly"},
+    "15-latest": "15.2",
+    "3.4-lua-pkg-latest": {"app_version": "3.4.1"},
+    "pkg-hpn-amd64": {"app_version": "9.9p1"},
+    "beta-amd64": {"app_version": "6.0.0-beta1"},
+    "arm-only-arm64": {"app_version": "1.0.0"},
+    "broken": {"app_version": "unknown"}
+  }
+}`
+	if err := os.WriteFile(filepath.Join(appDir, "sbom.json"), []byte(sbom), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	vers := loadSbomVersions(repos, []string{"sample"})
+	av := vers["sample"]
+	if av == nil {
+		t.Fatal("expected sbom versions for sample")
+	}
+	wants := map[string]string{
+		"latest":             "5.1.0",
+		"develop":            "5.2.0-dev",
+		"nightly":            "5.3.0-nightly",
+		"15-latest":          "15.2",
+		"3.4-lua-pkg-latest": "3.4.1",
+		"pkg-hpn":            "9.9p1",
+		"beta":               "6.0.0-beta1",
+		"arm-only":           "",
+		"broken":             "",
+	}
+	for tag, want := range wants {
+		if got := av.forVariant(tag); got != want {
+			t.Errorf("forVariant(%q) = %q, want %q", tag, got, want)
+		}
+	}
+}
+
+func TestPhase0Hygiene(t *testing.T) {
+	// Single-service app: canonicalCategory + own_origin passthrough.
+	compose := `name: net-tool
+x-daemonless:
+  title: Net Tool
+  category: Networking
+  own_origin: true
+  deprecated: "false"
+services:
+  net-tool:
+    image: ghcr.io/daemonless/net-tool:latest
+`
+	d, err := deriveManifest([]byte(compose), nil, t.TempDir(), "net-tool", nil)
+	if err != nil {
+		t.Fatalf("derive net-tool: %v", err)
+	}
+	if d.xf.Info.Category != "Network" {
+		t.Errorf("category = %q, want Network", d.xf.Info.Category)
+	}
+	if !d.xf.Info.OwnOrigin {
+		t.Errorf("expected own_origin=true on single-service manifest")
+	}
+
+	// Deprecated apps (bool or string reason) are skipped for both single-service and stack.
+	for _, dep := range []string{"true", `"replaced by successor"`} {
+		c := "name: old\nx-daemonless:\n  title: Old\n  deprecated: " + dep + "\nservices:\n  old:\n    image: ghcr.io/daemonless/old:latest\n"
+		if _, err := deriveManifest([]byte(c), nil, t.TempDir(), "old", nil); err == nil || !strings.Contains(err.Error(), "deprecated") {
+			t.Errorf("deprecated=%s: err = %v, want deprecated error", dep, err)
+		}
+	}
+
+	// Pure stack: canonicalCategory, own_origin, and build.architectures -> only_for_archs.
+	stackDir := t.TempDir()
+	stackCompose := `name: media-stack
+x-daemonless:
+  type: stack
+  title: Media Stack
+  category: Media & Photos
+  own_origin: true
+services:
+  app:
+    image: ghcr.io/example/app:latest
+  db:
+    image: ghcr.io/daemonless/postgres:latest
+`
+	stackCfg := `build:
+  architectures:
+    - amd64
+`
+	sd, err := deriveManifest([]byte(stackCompose), []byte(stackCfg), stackDir, "media-stack", nil)
+	if err != nil {
+		t.Fatalf("derive media-stack: %v", err)
+	}
+	if sd.xf.Info.Category != "Photos & Media" {
+		t.Errorf("stack category = %q, want Photos & Media", sd.xf.Info.Category)
+	}
+	if !sd.xf.Info.OwnOrigin {
+		t.Errorf("expected own_origin=true on stack manifest")
+	}
+	if len(sd.xf.Info.OnlyForArchs) != 1 || sd.xf.Info.OnlyForArchs[0] != "amd64" {
+		t.Errorf("stack only_for_archs = %v, want [amd64]", sd.xf.Info.OnlyForArchs)
+	}
+}

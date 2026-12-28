@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -64,7 +65,22 @@ func loadSbomVersions(reposDir string, apps []string) map[string]*appVersions {
 		}
 		simple := map[string]string{}
 		multi := map[string]map[string]string{}
-		for tag, raw := range sb.Tags {
+		exact := map[string]string{}
+		// Process arch-suffixed tags before bare tags in sorted order so bare tags
+		// win deterministically over -amd64/-x86_64 duplicates.
+		tags := make([]string, 0, len(sb.Tags))
+		for tag := range sb.Tags {
+			tags = append(tags, tag)
+		}
+		sort.Slice(tags, func(i, j int) bool {
+			si, sj := archSufRe.MatchString(tags[i]), archSufRe.MatchString(tags[j])
+			if si != sj {
+				return si
+			}
+			return tags[i] < tags[j]
+		})
+		for _, tag := range tags {
+			raw := sb.Tags[tag]
 			v := tagVersion(raw)
 			if v == "" || v == "unknown" {
 				continue
@@ -73,6 +89,7 @@ func loadSbomVersions(reposDir string, apps []string) map[string]*appVersions {
 				continue
 			}
 			tag = archSufRe.ReplaceAllString(tag, "")
+			exact[tag] = v
 			if key, ok := simpleKey[tag]; ok {
 				simple[key] = v
 				continue
@@ -91,9 +108,11 @@ func loadSbomVersions(reposDir string, apps []string) map[string]*appVersions {
 		var av *appVersions
 		switch {
 		case len(multi) > 0:
-			av = &appVersions{multi: multi}
+			av = &appVersions{multi: multi, exact: exact}
 		case len(simple) > 0:
-			av = &appVersions{simple: simple}
+			av = &appVersions{simple: simple, exact: exact}
+		case len(exact) > 0:
+			av = &appVersions{exact: exact}
 		default:
 			continue
 		}

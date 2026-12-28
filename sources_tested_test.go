@@ -69,4 +69,15 @@ func TestRunSourcesSingleSourceKeepsOther(t *testing.T) {
 	if len(idx) != 2 || idx[0].Name != "daemonless" || idx[0].Apps != 1 || idx[1].Name != "linuxserver" || idx[1].Apps != 2 {
 		t.Fatalf("unexpected sources.json: %+v", idx)
 	}
+	var dlCat catalogFile
+	dlBytes, err := os.ReadFile(filepath.Join(out, "daemonless", "catalog.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(dlBytes, &dlCat); err != nil {
+		t.Fatal(err)
+	}
+	if dlCat.Kind != "apps" {
+		t.Fatalf("daemonless catalog kind = %q, want %q", dlCat.Kind, "apps")
+	}
 }

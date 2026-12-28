@@ -363,3 +363,39 @@ func TestOverridesLoad(t *testing.T) {
 		t.Errorf("overrides: %d, plex %+v, duckdns %+v", len(o), o["plex"], o["duckdns"])
 	}
 }
+
+func TestLinuxserverIconAndManifestVersion(t *testing.T) {
+	img, rv := lsioFixture(t, "radarr")
+
+	// Without a downloaded icon, neither entry nor manifest points at a broken path.
+	da, err := deriveLSIO(img, rv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m lsManifest
+	if err := yaml.Unmarshal([]byte(da.ManifestYAML), &m); err != nil {
+		t.Fatal(err)
+	}
+	if da.Entry.Icon != "" || m.XFjord.Info.Icon != "" {
+		t.Errorf("expected empty icon when not downloaded, got entry=%q manifest=%q", da.Entry.Icon, m.XFjord.Info.Icon)
+	}
+	if m.XFjord.Info.Version != "" {
+		t.Errorf("expected manifest info.version to be omitted, got %q", m.XFjord.Info.Version)
+	}
+	if da.Entry.Version == "" {
+		t.Errorf("expected catalog entry version to stay populated")
+	}
+
+	// With a downloaded icon, both entry and manifest use the relative path.
+	daIcon, err := deriveLSIOWithIcon(img, rv, "icons/radarr.svg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mIcon lsManifest
+	if err := yaml.Unmarshal([]byte(daIcon.ManifestYAML), &mIcon); err != nil {
+		t.Fatalf("manifest with icon failed to parse: %v\n%s", err, daIcon.ManifestYAML)
+	}
+	if daIcon.Entry.Icon != "icons/radarr.svg" || mIcon.XFjord.Info.Icon != "icons/radarr.svg" {
+		t.Errorf("icon mismatch: entry=%q manifest=%q", daIcon.Entry.Icon, mIcon.XFjord.Info.Icon)
+	}
+}

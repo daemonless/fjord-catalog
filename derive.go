@@ -152,6 +152,8 @@ type xDaemonless struct {
 	Class       string `yaml:"class"`
 	PartOf      string `yaml:"part_of"`
 	Type        string `yaml:"type"` // "stack" = authored multi-service compose
+	OwnOrigin   bool   `yaml:"own_origin"`
+	Deprecated  any    `yaml:"deprecated"`
 	// Fjord holds opt-in Fjord-specific metadata (such as install wizard notes)
 	// kept separate from README-oriented x-daemonless.notes.
 	Fjord struct {
@@ -180,7 +182,7 @@ type xDaemonless struct {
 // parseDocs reads x-daemonless.docs tolerantly from the node, returning
 // env/volume/port label maps. Anything it can't read is simply omitted (labels
 // are nice-to-have). Keys come from node .Value, so "67/udp" and 7878 both work.
-func parseDocs(docsNode *yaml.Node) (env map[string]docEntry, vols map[string]volDoc, ports map[string]string) {
+func parseDocs(docsNode *yaml.Node, id string) (env map[string]docEntry, vols map[string]volDoc, ports map[string]string) {
 	env, vols, ports = map[string]docEntry{}, map[string]volDoc{}, map[string]string{}
 	if docsNode == nil || docsNode.Kind != yaml.MappingNode {
 		return
@@ -196,7 +198,10 @@ func parseDocs(docsNode *yaml.Node) (env map[string]docEntry, vols map[string]vo
 			switch section {
 			case "env":
 				var ed docEntry
-				_ = v.Decode(&ed)
+				if err := v.Decode(&ed); err != nil {
+					fmt.Fprintf(os.Stderr, "warning: %s: docs.env.%s: %v\n", id, key, err)
+					continue
+				}
 				env[key] = ed
 			case "ports":
 				if v.Kind == yaml.ScalarNode {
@@ -204,7 +209,10 @@ func parseDocs(docsNode *yaml.Node) (env map[string]docEntry, vols map[string]vo
 				}
 			case "volumes":
 				var vd volDoc
-				_ = v.Decode(&vd)
+				if err := v.Decode(&vd); err != nil {
+					fmt.Fprintf(os.Stderr, "warning: %s: docs.volumes.%s: %v\n", id, key, err)
+					continue
+				}
 				vols[key] = vd
 			}
 		}
@@ -323,6 +331,7 @@ type info struct {
 	Icon         string   `yaml:"icon,omitempty"`
 	WebPort      string   `yaml:"web_port,omitempty"`
 	WebHTTPS     bool     `yaml:"web_https,omitempty"`
+	OwnOrigin    bool     `yaml:"own_origin,omitempty"`
 	UpstreamURL  string   `yaml:"upstream_url,omitempty"`
 	WebURL       string   `yaml:"web_url,omitempty"`
 	Version      string   `yaml:"version,omitempty"`
@@ -515,6 +524,7 @@ type login struct {
 type appVersions struct {
 	simple map[string]string
 	multi  map[string]map[string]string
+	exact  map[string]string
 }
 
 // forVariant resolves a build variant tag to its version ("" if unknown). The
@@ -522,6 +532,11 @@ type appVersions struct {
 func (av *appVersions) forVariant(tag string) string {
 	if av == nil {
 		return ""
+	}
+	if av.exact != nil {
+		if v := av.exact[tag]; v != "" {
+			return v
+		}
 	}
 	if av.simple != nil {
 		if tag == "latest" {
@@ -540,6 +555,36 @@ func (av *appVersions) forVariant(tag string) string {
 		return m[channel]
 	}
 	return ""
+}
+
+// canonicalCategory collapses known duplicate category names so consumers
+// see a consistent taxonomy across catalogs.
+func canonicalCategory(cat string) string {
+	switch strings.TrimSpace(cat) {
+	case "Networking":
+		return "Network"
+	case "Media & Photos":
+		return "Photos & Media"
+	case "Productivity & Docs":
+		return "Productivity"
+	default:
+		return strings.TrimSpace(cat)
+	}
+}
+
+func isDeprecated(v any) bool {
+	if v == nil {
+		return false
+	}
+	switch x := v.(type) {
+	case bool:
+		return x
+	case string:
+		s := strings.TrimSpace(x)
+		return s != "" && !strings.EqualFold(s, "false")
+	default:
+		return true
+	}
 }
 
 var secretRe = regexp.MustCompile(`(?i)(password|secret|token|_key$|apikey)`)
@@ -662,6 +707,9 @@ func deriveManifest(composeBytes, configBytes []byte, repoDir, id string, av *ap
 	// FROM (base, node) is not something to install from a store: no port,
 	// nothing to keep running, nothing to open. Nor is a part of a stack
 	// (immich-server): alone it crash-loops looking for the rest.
+	if isDeprecated(meta.XDaemonless.Deprecated) {
+		return nil, fmt.Errorf("deprecated")
+	}
 	if c := meta.XDaemonless.Class; c == "cli" || c == "base" || c == "part" {
 		return nil, fmt.Errorf("class %s: a tool, a base image or a part of a stack, not an app", c)
 	}
@@ -693,7 +741,7 @@ func deriveManifest(composeBytes, configBytes []byte, repoDir, id string, av *ap
 	root := doc.Content[0]
 
 	// Read docs labels tolerantly, then strip x-daemonless from the output.
-	envDocs, volDocs, portDocs := parseDocs(mapGet(mapGet(root, "x-daemonless"), "docs"))
+	envDocs, volDocs, portDocs := parseDocs(mapGet(mapGet(root, "x-daemonless"), "docs"), id)
 	root.Content = dropKey(root.Content, "x-daemonless")
 
 	services := mapGet(root, "services")
@@ -912,9 +960,10 @@ func deriveManifest(composeBytes, configBytes []byte, repoDir, id string, av *ap
 			Name:        firstNonEmpty(xd.Title, id),
 			Description: xd.Description,
 			Notes:       strings.TrimSpace(xd.Fjord.Notes),
-			Category:    xd.Category,
+			Category:    canonicalCategory(xd.Category),
 			UpstreamURL: xd.UpstreamURL,
 			WebURL:      xd.WebURL,
+			OwnOrigin:   xd.OwnOrigin,
 			Class:       "service",
 			Icon:        iconURL,
 			Version:     appVer,

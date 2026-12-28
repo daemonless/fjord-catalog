@@ -180,6 +180,9 @@ func TestBasesOnlyProviderResolvesCleanTags(t *testing.T) {
 	if len(cat.Apps) != 0 || len(cat.Bases) != 2 {
 		t.Fatalf("got %d apps, %d bases; want 0 apps, 2 bases", len(cat.Apps), len(cat.Bases))
 	}
+	if cat.Kind != "bases" {
+		t.Fatalf("cat.Kind = %q, want %q", cat.Kind, "bases")
+	}
 	if want := []string{"3", "3.25", "3.24", "latest", "edge"}; !slices.Equal(cat.Bases[0].Tags, want) {
 		t.Fatalf("alpine tags = %v, want %v", cat.Bases[0].Tags, want)
 	}

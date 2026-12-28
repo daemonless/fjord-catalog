@@ -198,18 +198,18 @@ func (p *linuxserverProvider) Derive(ref AppRef) (*DerivedApp, error) {
 	if err := yaml.Unmarshal(raw, &rv); err != nil {
 		return nil, fmt.Errorf("readme-vars.yml: %w", err)
 	}
-	da, err := deriveLSIO(img, rv)
+	var iconSrc, iconRel string
+	if img.ProjectLogo != "" {
+		if src, err := p.icon(ref.ID, img.ProjectLogo); err == nil {
+			iconSrc = src
+			iconRel = "icons/" + ref.ID + filepath.Ext(src)
+		}
+	}
+	da, err := deriveLSIOWithIcon(img, rv, iconRel)
 	if err != nil {
 		return nil, err
 	}
-	if img.ProjectLogo != "" {
-		if src, err := p.icon(ref.ID, img.ProjectLogo); err == nil {
-			da.IconSrc = src
-			ext := filepath.Ext(src)
-			da.Entry.Icon = "icons/" + ref.ID + ext
-			da.ManifestYAML = strings.Replace(da.ManifestYAML, "icon: /catalog/icons/"+ref.ID+".png", "icon: /catalog/icons/"+ref.ID+ext, 1)
-		}
-	}
+	da.IconSrc = iconSrc
 	return da, nil
 }
 
@@ -335,6 +335,10 @@ type lsManifest struct {
 
 // deriveLSIO turns one linuxserver image into a manifest and catalog entry.
 func deriveLSIO(img lsioImage, rv readmeVars) (*DerivedApp, error) {
+	return deriveLSIOWithIcon(img, rv, "")
+}
+
+func deriveLSIOWithIcon(img lsioImage, rv readmeVars, iconRel string) (*DerivedApp, error) {
 	id := img.Name
 	if id == "" {
 		return nil, fmt.Errorf("no name")
@@ -501,8 +505,8 @@ func deriveLSIO(img lsioImage, rv readmeVars) (*DerivedApp, error) {
 
 	xf := xFjord{Version: "0.1", Variables: vars, Login: xlogin}
 	xf.Info = info{
-		ID: id, Name: prettyName(id), Description: lsioBlurb(img.Description), Category: firstCategory(img.Category),
-		Class: "service", Icon: "/catalog/icons/" + id + ".png", UpstreamURL: img.ProjectURL, Version: img.Version,
+		ID: id, Name: prettyName(id), Description: lsioBlurb(img.Description), Category: canonicalCategory(firstCategory(img.Category)),
+		Class: "service", Icon: iconRel, UpstreamURL: img.ProjectURL,
 	}
 	if webVar != "" {
 		xf.Info.WebPort, xf.Info.WebHTTPS = "${"+webVar+"}", https
@@ -521,7 +525,7 @@ func deriveLSIO(img lsioImage, rv readmeVars) (*DerivedApp, error) {
 		variants = append(variants, catVariant{ID: v.ID, Label: v.Label, Default: v.Default, Image: "lscr.io/linuxserver/" + id + ":" + v.ID})
 	}
 	entry := catEntry{
-		ID: id, Name: xf.Info.Name, Category: xf.Info.Category, Class: "service", Icon: "icons/" + id + ".png",
+		ID: id, Name: xf.Info.Name, Category: xf.Info.Category, Class: "service", Icon: iconRel,
 		Description: xf.Info.Description, UpstreamURL: img.ProjectURL, Image: "lscr.io/linuxserver/" + id,
 		ManifestURL: "manifests/" + id + ".yaml", Version: img.Version, Architectures: lsioArches(img), Variants: variants,
 		OS: []string{"linux"},
