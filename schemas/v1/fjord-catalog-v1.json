@@ -62,6 +62,7 @@
           "web_url": { "type": "string" },
           "image": { "type": "string" },
           "manifest_url": { "type": "string" },
+          "manifest_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
           "version": { "type": "string" },
           "updated": { "type": "string", "format": "date-time" },
           "architectures": {

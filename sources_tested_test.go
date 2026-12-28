@@ -50,11 +50,11 @@ func TestRunSourcesSingleSourceKeepsOther(t *testing.T) {
 		},
 	}
 
-	if err := runSources(cfg, out, filepath.Join(dir, "repos"), "", "all", "missing", true); err == nil {
+	if err := runSources(cfg, out, filepath.Join(dir, "repos"), "", "all", "missing", buildOptions{Strict: true}); err == nil {
 		t.Fatal("expected error for unknown source name")
 	}
 
-	if err := runSources(cfg, out, filepath.Join(dir, "repos"), "", "all", "daemonless", true); err != nil {
+	if err := runSources(cfg, out, filepath.Join(dir, "repos"), "", "all", "daemonless", buildOptions{Strict: true}); err != nil {
 		t.Fatalf("runSources: %v", err)
 	}
 
