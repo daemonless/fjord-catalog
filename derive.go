@@ -178,7 +178,7 @@ type xDaemonless struct {
 	// hardware.gpu render nodes), carried through to x-fjord.hardware.
 	Hardware *hardware `yaml:"hardware"`
 	// Login, WebPort, and WebHTTPS declare compose-first login credentials and
-	// web endpoint overrides (taking precedence over overrides/daemonless/).
+	// web endpoint overrides directly in compose.yaml.
 	Login    *composeLogin `yaml:"login"`
 	WebPort  any           `yaml:"web_port"`
 	WebHTTPS *bool         `yaml:"web_https"`
@@ -988,9 +988,6 @@ func deriveManifest(composeBytes, configBytes []byte, repoDir, id string, av *ap
 		Variants:  variants,
 	}
 	setWebEndpoint(&xf, cfg, repoDir)
-	if !webDisabled && webPort == "" {
-		applyWeb(&xf, dlOverrides[id])
-	}
 	if webDisabled || webPort != "" || webHTTPS != nil {
 		applyComposeWeb(&xf, webPort, webDisabled, webHTTPS)
 	}
@@ -1003,8 +1000,6 @@ func deriveManifest(composeBytes, configBytes []byte, repoDir, id string, av *ap
 		if err := applyComposeLogin(&xf, xd.Login); err != nil {
 			fmt.Fprintf(os.Stderr, "warning: %s: %v\n", id, err)
 		}
-	} else if err := applyLogin(&xf, dlOverrides[id]); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: %s: %v\n", id, err)
 	}
 	if len(cfg.Build.Architectures) > 0 {
 		xf.Info.OnlyForArchs = cfg.Build.Architectures
