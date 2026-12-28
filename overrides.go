@@ -4,6 +4,8 @@ import (
 	"embed"
 	"fmt"
 	"path"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -139,6 +141,175 @@ func applyLogin(xf *xFjord, o lsOverride) error {
 		}
 		v.Type, v.Optional, v.Default, v.Generate = "secret", false, "", nil
 		l.Password = "${" + lg.passVar + "}"
+	}
+	xf.Login = l
+	return nil
+}
+
+// composeLogin is x-daemonless.login in compose.yaml, 1:1 with x-fjord.login.
+// User accepts "${VAR}", "${VAR:-default}", or a literal username; Password
+// accepts "${VAR}" (promoted to a required generated secret unless choice-owned)
+// or a literal default password.
+type composeLogin struct {
+	User     string `yaml:"user"`
+	Password string `yaml:"password"`
+	Note     string `yaml:"note"`
+}
+
+var (
+	composeVarRefRe   = regexp.MustCompile(`^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$`)
+	composeLoginVarRe = regexp.MustCompile(`^\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}$`)
+)
+
+// parseComposeWeb parses x-daemonless.web_port (int/string container port,
+// "${VAR}" in stacks, or boolean false for no web UI) and x-daemonless.web_https.
+func parseComposeWeb(rawPort any, rawHTTPS *bool) (port string, disabled bool, https *bool, err error) {
+	https = rawHTTPS
+	if rawPort == nil {
+		return "", false, https, nil
+	}
+	switch v := rawPort.(type) {
+	case bool:
+		if !v {
+			return "", true, https, nil
+		}
+		return "", false, nil, fmt.Errorf("x-daemonless.web_port: must be a port number, \"${VAR}\", or false (got true)")
+	case int:
+		if v < 1 || v > 65535 {
+			return "", false, nil, fmt.Errorf("x-daemonless.web_port: port %d out of range 1-65535", v)
+		}
+		return strconv.Itoa(v), false, https, nil
+	case int64:
+		if v < 1 || v > 65535 {
+			return "", false, nil, fmt.Errorf("x-daemonless.web_port: port %d out of range 1-65535", v)
+		}
+		return strconv.FormatInt(v, 10), false, https, nil
+	case string:
+		s := strings.TrimSpace(v)
+		if s == "" {
+			return "", false, https, nil
+		}
+		if strings.EqualFold(s, "false") {
+			return "", true, https, nil
+		}
+		if composeVarRefRe.MatchString(s) {
+			return s, false, https, nil
+		}
+		n, perr := strconv.Atoi(s)
+		if perr != nil || n < 1 || n > 65535 {
+			return "", false, nil, fmt.Errorf("x-daemonless.web_port: invalid port %q", v)
+		}
+		return strconv.Itoa(n), false, https, nil
+	default:
+		return "", false, nil, fmt.Errorf("x-daemonless.web_port: unsupported type %T", rawPort)
+	}
+}
+
+// applyComposeWeb applies explicit x-daemonless.web_port / web_https over
+// CIT-derived defaults. Unlike legacy applyWeb, an explicit compose web_port
+// unconditionally overrides CIT.
+func applyComposeWeb(xf *xFjord, port string, disabled bool, https *bool) {
+	if disabled {
+		xf.Info.WebPort, xf.Info.WebHTTPS = "", false
+		return
+	}
+	if port != "" {
+		if !strings.HasPrefix(port, "${") && hasVar(xf.Variables, "WEB_PORT") {
+			xf.Info.WebPort = "${WEB_PORT}"
+		} else {
+			xf.Info.WebPort = port
+		}
+	}
+	if https != nil {
+		xf.Info.WebHTTPS = *https
+	}
+}
+
+// choiceOwnedVars returns variable names owned by x-fjord.choices options
+// (ask or secrets). Those variables remain optional at top-level xf.Variables
+// so choosing a different option does not block install.
+func choiceOwnedVars(choices []choice) map[string]bool {
+	owned := map[string]bool{}
+	for _, c := range choices {
+		for _, opt := range c.Options {
+			for _, a := range opt.Ask {
+				if a.Name != "" {
+					owned[a.Name] = true
+				}
+			}
+			for _, s := range opt.Secrets {
+				if s != "" {
+					owned[s] = true
+				}
+			}
+		}
+	}
+	return owned
+}
+
+// applyComposeLogin applies x-daemonless.login directly onto xf.Variables and
+// xf.Login. Variables referenced by ${VAR} or ${VAR:-default} must exist in
+// xf.Variables (or xf.Choices); non-choice variables become required, and a
+// referenced password variable becomes a generated secret with no example default.
+func applyComposeLogin(xf *xFjord, cl *composeLogin) error {
+	if cl == nil {
+		return nil
+	}
+	find := func(name string) *variable {
+		for i := range xf.Variables {
+			if xf.Variables[i].Name == name {
+				return &xf.Variables[i]
+			}
+		}
+		return nil
+	}
+	choiceVars := choiceOwnedVars(xf.Choices)
+	l := &login{Note: strings.TrimSpace(cl.Note)}
+
+	if u := strings.TrimSpace(cl.User); u != "" {
+		if m := composeLoginVarRe.FindStringSubmatch(u); m != nil {
+			name, def := m[1], m[2]
+			v := find(name)
+			if v == nil && !choiceVars[name] {
+				return fmt.Errorf("x-daemonless.login.user: the compose has no %s", name)
+			}
+			if v != nil {
+				if !choiceVars[name] {
+					v.Optional = false
+				}
+				if v.Default == "" && def != "" {
+					v.Default = def
+				}
+			}
+			l.User = "${" + name + "}"
+		} else {
+			l.User = u
+		}
+	}
+
+	if p := strings.TrimSpace(cl.Password); p != "" {
+		if m := composeLoginVarRe.FindStringSubmatch(p); m != nil {
+			name := m[1]
+			v := find(name)
+			if v == nil && !choiceVars[name] {
+				return fmt.Errorf("x-daemonless.login.password: the compose has no %s", name)
+			}
+			if v != nil {
+				v.Type = "secret"
+				v.Default = ""
+				v.Generate = nil
+				if !choiceVars[name] {
+					v.Optional = false
+				}
+			}
+			l.Password = "${" + name + "}"
+		} else {
+			l.Password = p
+		}
+	}
+
+	if l.User == "" && l.Password == "" && l.Note == "" {
+		return nil
 	}
 	xf.Login = l
 	return nil
