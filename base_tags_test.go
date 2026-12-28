@@ -102,20 +102,23 @@ func TestFilterBaseTags(t *testing.T) {
 			want: []string{"15.2", "15.1", "14.4", "15.3.rc2", "14.5.beta2", "16.snap", "15.snap"},
 		},
 		{
-			name: "daemonless preserves pkg and pkg-latest suffixes on major and minor tags",
+			name: "daemonless with canonical branch suffixes keeps minor latest and drops legacy pkg aliases",
 			raw: []string{
 				"sha256-abc", "15-amd64", "15.1-RELEASE-p8-15.1", "15.2.rc1",
 				"15", "15-latest", "15-quarterly", "15-pkg", "15-pkg-latest",
-				"15.1", "15.1-pkg", "latest", "pkg", "pkg-latest",
+				"15.2", "15.2-latest", "15.2-pkg", "15.2-pkg-latest",
+				"15.1", "15.1-latest", "15.1-pkg", "15.1-pkg-latest",
+				"latest", "pkg", "pkg-latest",
 			},
 			pref: "15",
 			want: []string{
-				"15", "15-latest", "15-quarterly", "15-pkg", "15-pkg-latest",
-				"15.1", "15.1-pkg", "latest", "pkg", "pkg-latest",
+				"15", "15-latest", "15-quarterly",
+				"15.2", "15.2-latest", "15.1", "15.1-latest",
+				"latest",
 			},
 		},
 		{
-			name: "daemonless keeps minor tags when two majors 14 and 15 exist",
+			name: "legacy repo without canonical branch suffixes keeps pkg and pkg-latest tags",
 			raw: []string{
 				"15", "15-pkg", "15-pkg-latest",
 				"14", "14-pkg",

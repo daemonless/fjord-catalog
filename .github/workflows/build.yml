@@ -104,6 +104,7 @@ jobs:
             fi
           fi
           (cd .fjord-catalog && go run . \
+            --strict \
             --sources "${GITHUB_WORKSPACE}/${{ inputs.sources }}" \
             --source "${{ inputs.source }}" \
             --repos-dir "${GITHUB_WORKSPACE}/repos" \

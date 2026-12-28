@@ -481,9 +481,31 @@ func FilterBaseTags(tags []string, preferred string) []string {
 		return majors[i].suf < majors[j].suf
 	})
 
+	// When a repo publishes canonical branch suffixes (-latest / -quarterly) on
+	// numeric versions, treat legacy -pkg / -pkg-latest aliases as compatibility
+	// tags rather than cluttering base dropdowns alongside the canonical names.
+	hasCanonicalBranchSuffix := false
+	for _, m := range majors {
+		if m.suf == "latest" || m.suf == "quarterly" {
+			hasCanonicalBranchSuffix = true
+			break
+		}
+	}
+	if !hasCanonicalBranchSuffix {
+		for _, m := range minors {
+			if m.suf == "latest" || m.suf == "quarterly" {
+				hasCanonicalBranchSuffix = true
+				break
+			}
+		}
+	}
+
 	topMajNums := map[int]bool{}
 	var outMaj []string
 	for _, m := range majors {
+		if hasCanonicalBranchSuffix && (m.suf == "pkg" || m.suf == "pkg-latest") {
+			continue
+		}
 		if !topMajNums[m.maj] {
 			if len(topMajNums) >= 4 {
 				continue
@@ -572,8 +594,14 @@ func FilterBaseTags(tags []string, preferred string) []string {
 			}
 			topMinPairs := map[[2]int]bool{}
 			for _, m := range minors {
-				if len(outMaj) > 0 && m.suf != "" && m.suf != "pkg" && m.suf != "pkg-latest" {
-					continue
+				if len(outMaj) > 0 {
+					if hasCanonicalBranchSuffix {
+						if m.suf != "" && m.suf != "latest" {
+							continue
+						}
+					} else if m.suf != "" && m.suf != "pkg" && m.suf != "pkg-latest" {
+						continue
+					}
 				}
 				pair := [2]int{m.maj, m.min}
 				if !topMinPairs[pair] {
@@ -666,6 +694,9 @@ func FilterBaseTags(tags []string, preferred string) []string {
 		add(t)
 	}
 	for _, t := range named {
+		if hasCanonicalBranchSuffix && (t == "pkg" || t == "pkg-latest") {
+			continue
+		}
 		add(t)
 	}
 	for _, t := range outPre {

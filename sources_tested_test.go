@@ -27,7 +27,7 @@ func TestRunSourcesSingleSourceKeepsOther(t *testing.T) {
 	if err := os.MkdirAll(repos, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	compose := "name: radarr\nx-daemonless:\n  title: Radarr\n  category: Media\nservices:\n  radarr:\n    image: ghcr.io/daemonless/radarr:latest\n"
+	compose := "name: radarr\nx-daemonless:\n  title: Radarr\n  description: Movie collection manager\n  category: Media\nservices:\n  radarr:\n    image: ghcr.io/daemonless/radarr:latest\n"
 	if err := os.WriteFile(filepath.Join(repos, "compose.yaml"), []byte(compose), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -50,11 +50,11 @@ func TestRunSourcesSingleSourceKeepsOther(t *testing.T) {
 		},
 	}
 
-	if err := runSources(cfg, out, filepath.Join(dir, "repos"), "", "all", "missing"); err == nil {
+	if err := runSources(cfg, out, filepath.Join(dir, "repos"), "", "all", "missing", true); err == nil {
 		t.Fatal("expected error for unknown source name")
 	}
 
-	if err := runSources(cfg, out, filepath.Join(dir, "repos"), "", "all", "daemonless"); err != nil {
+	if err := runSources(cfg, out, filepath.Join(dir, "repos"), "", "all", "daemonless", true); err != nil {
 		t.Fatalf("runSources: %v", err)
 	}
 
