@@ -49,8 +49,8 @@ Actions*), run the workflow, and the catalog is live at
 in the repo gives it a custom domain. Point fjord at
 `https://<host>/v1/<source>` in Settings → Catalogs.
 
-The workflow's inputs (`sources`, `out`, `publish`, `builder-ref`, `apps`)
-are documented in [`.github/workflows/build.yml`](.github/workflows/build.yml).
+The workflow's inputs (`sources`, `source`, `out`, `publish`, `builder-ref`,
+`dbuild-ref`, `apps`) are documented in [`.github/workflows/build.yml`](.github/workflows/build.yml).
 `sources.yaml` may live in a subdirectory (`with: { sources: catalog/sources.yaml }`);
 `CNAME`, `icon.svg` and `static/` are picked up from beside it. The
 daemonless catalog is exactly this: the `catalog/` directory of
@@ -152,15 +152,20 @@ go run . --sources sources.yaml --repos-dir repos --out out/v1 --apps radarr,son
 ```
 
 Flags: `--sources` (default `sources.yaml`; absent = derive `--repos-dir`
-as one unbranded source), `--repos-dir` (where clones live / are made),
-`--out`, `--apps`, `--versions file.json` (override sbom-derived versions).
-`GITHUB_TOKEN` lifts the anonymous API rate limit and lets private repos in.
+as one unbranded source), `--source` (comma-separated source names to derive,
+keeping existing `<out>/<other>/` dirs if present), `--repos-dir` (where
+clones live / are made), `--out`, `--apps`, `--versions file.json` (override
+sbom-derived versions), `--dbuild` (path to a `dbuild` checkout for rendering
+AppJail bundles; defaults to `<repos-dir>/dbuild` if present). `GITHUB_TOKEN`
+lifts the anonymous API rate limit and lets private repos in.
 
-Providers: `daemonless-github` (list org + shallow clone), `local` (a
-directory of app repos already on disk, e.g. a workspace checkout),
-`linuxserver-api` (linuxserver.io's image list from their API, each app's
-ports, volumes, env and devices from its `readme-vars.yml`), and `bases` (a
-bases-only catalog source carrying `bases:` with `apps: []`).
+Providers: `daemonless-github` (list org, skip archived repos and—unless
+`from_containerfile: true`—public repos without a `compose.yaml`, then
+shallow-clone the rest), `local` (a directory of app repos already on disk,
+e.g. a workspace checkout), `linuxserver-api` (linuxserver.io's image list
+from their API, each app's ports, volumes, env and devices from its
+`readme-vars.yml`), and `bases` (a bases-only catalog source carrying `bases:`
+with `apps: []`).
 
 Per source, `os: [linux]` (or `[freebsd]`) says what its images run on and is
 written into its `catalog.json`: fjord leaves another OS's apps out of the

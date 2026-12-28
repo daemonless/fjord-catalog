@@ -10,8 +10,18 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
+
+var rawGithubBase = "https://raw.githubusercontent.com"
+
+type orgRepo struct {
+	Name          string `json:"name"`
+	Archived      bool   `json:"archived"`
+	Private       bool   `json:"private"`
+	DefaultBranch string `json:"default_branch"`
+}
 
 // githubProvider discovers apps by listing a GitHub org's repositories and
 // shallow-cloning the ones that pass the include/exclude filters into
@@ -27,10 +37,11 @@ type githubProvider struct {
 }
 
 // Discover lists the org (paginated, public repos, archived ones skipped),
+// skips public repos with no compose.yaml (unless from_containerfile is set),
 // clones what's missing, and hands the resulting id set to the daemonless
 // provider so versions load and Derive works unchanged.
 func (p *githubProvider) Discover() ([]AppRef, error) {
-	names, err := listOrgRepos(p.org)
+	repos, err := listOrgRepos(p.org)
 	if err != nil {
 		return nil, err
 	}
@@ -38,26 +49,33 @@ func (p *githubProvider) Discover() ([]AppRef, error) {
 	for _, a := range p.apps {
 		want[strings.TrimSpace(a)] = true
 	}
-	var ids []string
-	for _, n := range names {
-		if len(want) > 0 && !want[n] {
+	var matched []orgRepo
+	for _, r := range repos {
+		if len(want) > 0 && !want[r.Name] {
 			continue
 		}
-		if p.include != nil && !p.include.MatchString(n) {
+		if p.include != nil && !p.include.MatchString(r.Name) {
 			continue
 		}
-		if p.exclude != nil && p.exclude.MatchString(n) {
+		if p.exclude != nil && p.exclude.MatchString(r.Name) {
 			continue
 		}
-		ids = append(ids, n)
+		matched = append(matched, r)
 	}
-	if len(ids) == 0 {
+	if len(matched) == 0 {
 		return nil, fmt.Errorf("no repositories in org %q match the source filters", p.org)
 	}
 	if err := os.MkdirAll(p.inner.reposDir, 0o755); err != nil {
 		return nil, err
 	}
-	for _, n := range ids {
+	matched = filterReposForClone(p.org, matched, p.inner.reposDir, p.inner.fromContainerfile)
+	if len(matched) == 0 {
+		return nil, fmt.Errorf("no repositories in org %q have a compose.yaml", p.org)
+	}
+	ids := make([]string, 0, len(matched))
+	for _, r := range matched {
+		n := r.Name
+		ids = append(ids, n)
 		dir := filepath.Join(p.inner.reposDir, n)
 		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
 			continue // already cloned (a re-run, or the CI checkout)
@@ -81,12 +99,69 @@ func (p *githubProvider) Discover() ([]AppRef, error) {
 
 func (p *githubProvider) Derive(ref AppRef) (*DerivedApp, error) { return p.inner.Derive(ref) }
 
-// listOrgRepos returns the org's non-archived repository names via the REST
-// API (100 per page, following pages until short). GITHUB_TOKEN, when set,
-// lifts the anonymous rate limit and sees private repos.
-func listOrgRepos(org string) ([]string, error) {
+// filterReposForClone skips uncloned public repos whose default branch has no
+// compose.yaml (404 on raw.githubusercontent.com) so non-app repos (docs,
+// tooling, ports) are never cloned or maintained in hardcoded exclude regexes.
+// Fails open on any non-404 response so transient errors never drop an app.
+func filterReposForClone(org string, repos []orgRepo, reposDir string, fromContainerfile bool) []orgRepo {
+	if fromContainerfile {
+		return repos
+	}
+	keep := make([]bool, len(repos))
+	var toProbe []int
+	for i, r := range repos {
+		dir := filepath.Join(reposDir, r.Name)
+		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil || r.Private || r.DefaultBranch == "" {
+			keep[i] = true
+			continue
+		}
+		toProbe = append(toProbe, i)
+	}
+	if len(toProbe) > 0 {
+		client := &http.Client{Timeout: 10 * time.Second}
+		sem := make(chan struct{}, 8)
+		var wg sync.WaitGroup
+		for _, idx := range toProbe {
+			wg.Add(1)
+			sem <- struct{}{}
+			go func(i int) {
+				defer wg.Done()
+				defer func() { <-sem }()
+				r := repos[i]
+				keep[i] = hasComposeFile(client, org, r.Name, r.DefaultBranch)
+			}(idx)
+		}
+		wg.Wait()
+	}
+	out := make([]orgRepo, 0, len(repos))
+	for i, r := range repos {
+		if keep[i] {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func hasComposeFile(client *http.Client, org, repo, branch string) bool {
+	u := fmt.Sprintf("%s/%s/%s/%s/compose.yaml", strings.TrimRight(rawGithubBase, "/"), org, repo, branch)
+	req, err := http.NewRequest(http.MethodHead, u, nil)
+	if err != nil {
+		return true
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return true
+	}
+	resp.Body.Close()
+	return resp.StatusCode != http.StatusNotFound
+}
+
+// listOrgRepos returns the org's non-archived repositories via the REST API
+// (100 per page, following pages until short). GITHUB_TOKEN, when set, lifts
+// the anonymous rate limit and sees private repos.
+func listOrgRepos(org string) ([]orgRepo, error) {
 	client := &http.Client{Timeout: 30 * time.Second}
-	var names []string
+	var out []orgRepo
 	for page := 1; page <= 20; page++ {
 		req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("https://api.github.com/orgs/%s/repos?per_page=100&page=%d", org, page), nil)
 		if err != nil {
@@ -100,10 +175,7 @@ func listOrgRepos(org string) ([]string, error) {
 		if err != nil {
 			return nil, fmt.Errorf("list %s repos: %w", org, err)
 		}
-		var repos []struct {
-			Name     string `json:"name"`
-			Archived bool   `json:"archived"`
-		}
+		var repos []orgRepo
 		err = json.NewDecoder(resp.Body).Decode(&repos)
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
@@ -114,12 +186,12 @@ func listOrgRepos(org string) ([]string, error) {
 		}
 		for _, r := range repos {
 			if !r.Archived {
-				names = append(names, r.Name)
+				out = append(out, r)
 			}
 		}
 		if len(repos) < 100 {
 			break
 		}
 	}
-	return names, nil
+	return out, nil
 }

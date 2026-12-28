@@ -23,4 +23,4 @@ sources:
   - name: daemonless
     provider: daemonless-github
     org: daemonless
-    exclude: "^(base|base-core|base-manifest-test|build-tools|ci-daemonless-io|daemonless|daemonless-io|dbuild|fjord|fjord-catalog|freebsd-ports|mkdocs-zip-bundle-plugin|\\.github)$"
+    # Non-app repos (no compose.yaml, archived, or class: base|cli|part) are skipped automatically.
