@@ -24,7 +24,11 @@ import (
 // from) to a temp dir named id -- dbuild names the image after its directory --
 // and writes the compose there. The caller removes the returned parent.
 func containerfileRepo(repo, id string) (dir, parent string, compose []byte, err error) {
-	compose, web, err := composeFromContainerfile(repo, id)
+	return containerfileRepoWithRegistry(repo, id, "")
+}
+
+func containerfileRepoWithRegistry(repo, id, explicitRegistry string) (dir, parent string, compose []byte, err error) {
+	compose, web, err := composeFromContainerfileWithRegistry(repo, id, explicitRegistry)
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -33,9 +37,12 @@ func containerfileRepo(repo, id string) (dir, parent string, compose []byte, err
 		return "", "", nil, err
 	}
 	dir = filepath.Join(parent, id)
-	if out, err := exec.Command("cp", "-R", repo, dir).CombinedOutput(); err != nil {
+	// Skip copying .git when registry is explicitly configured so large git
+	// histories are not duplicated per repo; keep .git only when dbuild needs
+	// to infer the registry from origin.
+	if err := copyRepoTree(repo, dir, explicitRegistry != ""); err != nil {
 		os.RemoveAll(parent)
-		return "", "", nil, fmt.Errorf("copy %s: %v: %s", repo, err, out)
+		return "", "", nil, fmt.Errorf("copy %s: %w", repo, err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "compose.yaml"), compose, 0o644); err != nil {
 		os.RemoveAll(parent)
@@ -48,6 +55,42 @@ func containerfileRepo(repo, id string) (dir, parent string, compose []byte, err
 		}
 	}
 	return dir, parent, compose, nil
+}
+
+func copyRepoTree(src, dst string, skipGit bool) error {
+	return filepath.WalkDir(src, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, p)
+		if err != nil {
+			return err
+		}
+		if skipGit && d.IsDir() && rel == ".git" {
+			return filepath.SkipDir
+		}
+		target := filepath.Join(dst, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			link, err := os.Readlink(p)
+			if err != nil {
+				return err
+			}
+			return os.Symlink(link, target)
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		mode := os.FileMode(0o644)
+		if err == nil {
+			mode = info.Mode().Perm()
+		}
+		return os.WriteFile(target, b, mode)
+	})
 }
 
 // markWebUI records in the copy's config that port serves a web UI, as a
@@ -74,9 +117,13 @@ func markWebUI(path string, port int) error {
 	return os.WriteFile(path, b, 0o644)
 }
 
-// composeFromContainerfile writes the one-service compose a repo's
-// Containerfile describes, and the port its web UI is on (0: none known).
 func composeFromContainerfile(repo, id string) ([]byte, int, error) {
+	return composeFromContainerfileWithRegistry(repo, id, "")
+}
+
+// composeFromContainerfileWithRegistry writes the one-service compose a repo's
+// Containerfile describes, and the port its web UI is on (0: none known).
+func composeFromContainerfileWithRegistry(repo, id, explicitRegistry string) ([]byte, int, error) {
 	var cfg imageConfig
 	if b, err := os.ReadFile(filepath.Join(repo, ".daemonless/config.yaml")); err == nil {
 		_ = yaml.Unmarshal(b, &cfg)
@@ -101,9 +148,12 @@ func composeFromContainerfile(repo, id string) ([]byte, int, error) {
 	if title == "" {
 		return nil, 0, fmt.Errorf("%s: no org.opencontainers.image.title label (not a catalog app)", file)
 	}
-	registry, err := remoteRegistry(repo)
-	if err != nil {
-		return nil, 0, err
+	registry := strings.TrimRight(strings.TrimSpace(explicitRegistry), "/")
+	if registry == "" {
+		registry, err = remoteRegistry(repo)
+		if err != nil {
+			return nil, 0, err
+		}
 	}
 	var ports []string
 	ordered := webFirst(cf.expose, cfg.Cit.Port)

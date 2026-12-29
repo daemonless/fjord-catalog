@@ -3,7 +3,9 @@ package main
 import (
 	"embed"
 	"fmt"
+	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -53,6 +55,19 @@ func mustLoadOverrides(dir string) map[string]lsOverride {
 	return out
 }
 
+func parseOverrideBytes(name string, raw []byte) (lsOverride, error) {
+	var o lsOverride
+	dec := yaml.NewDecoder(strings.NewReader(string(raw)))
+	dec.KnownFields(true) // a misspelt key would be ignored silently
+	if err := dec.Decode(&o); err != nil {
+		return lsOverride{}, fmt.Errorf("%s: %w", name, err)
+	}
+	if o.Source == "" || o.Why == "" {
+		return lsOverride{}, fmt.Errorf("%s: no source or why: every override says where it comes from", name)
+	}
+	return o, nil
+}
+
 func loadOverrides(dir string) (map[string]lsOverride, error) {
 	entries, err := overrideFiles.ReadDir(dir)
 	if err != nil {
@@ -64,18 +79,42 @@ func loadOverrides(dir string) (map[string]lsOverride, error) {
 		if err != nil {
 			return nil, err
 		}
-		var o lsOverride
-		dec := yaml.NewDecoder(strings.NewReader(string(raw)))
-		dec.KnownFields(true) // a misspelt key would be ignored silently
-		if err := dec.Decode(&o); err != nil {
-			return nil, fmt.Errorf("%s: %w", e.Name(), err)
-		}
-		if o.Source == "" || o.Why == "" {
-			return nil, fmt.Errorf("%s: no source or why: every override says where it comes from", e.Name())
+		o, err := parseOverrideBytes(e.Name(), raw)
+		if err != nil {
+			return nil, err
 		}
 		out[strings.TrimSuffix(e.Name(), ".yaml")] = o
 	}
 	return out, nil
+}
+
+// mergeOverridesDir overlays local *.yaml override files from dir (or
+// <dir>/linuxserver/) onto lsOverrides so third-party catalogs can supply
+// custom overrides alongside sources.yaml without forking fjord-catalog.
+func mergeOverridesDir(dir string) error {
+	target := dir
+	if sub := filepath.Join(dir, "linuxserver"); fileExists(sub) {
+		target = sub
+	}
+	entries, err := os.ReadDir(target)
+	if err != nil {
+		return fmt.Errorf("read overrides dir %s: %w", target, err)
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".yaml") {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(target, e.Name()))
+		if err != nil {
+			return err
+		}
+		o, err := parseOverrideBytes(e.Name(), raw)
+		if err != nil {
+			return err
+		}
+		lsOverrides[strings.TrimSuffix(e.Name(), ".yaml")] = o
+	}
+	return nil
 }
 
 // lsioLogin is the override's login, false when it has none.

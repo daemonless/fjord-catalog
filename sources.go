@@ -40,6 +40,10 @@ type Source struct {
 	// FromContainerfile: a repo with no compose.yaml is derived from its
 	// Containerfile (labels, EXPOSE, VOLUME) instead of skipped.
 	FromContainerfile bool `yaml:"from_containerfile"`
+	// Registry: explicit OCI registry/namespace prefix (for example
+	// "ghcr.io/myorg" or "registry.example.com/team") used when deriving from
+	// Containerfiles in non-GitHub or self-hosted repositories.
+	Registry string `yaml:"registry"`
 	// OS the source's images run on ("linux", "freebsd"), written into its
 	// catalog.json so fjord offers them only where they run.
 	OS []string `yaml:"os"`
@@ -238,13 +242,13 @@ func providerFor(src Source, reposDir, versionsPath, appsCSV string) (Provider, 
 		if src.Path != "" && src.Path != "." {
 			scanDir = filepath.Join(reposDir, src.Path)
 		}
-		return &daemonlessProvider{reposDir: scanDir, apps: apps, versionsPath: versionsPath, include: inc, exclude: exc, fromContainerfile: src.FromContainerfile}, nil
+		return &daemonlessProvider{reposDir: scanDir, apps: apps, versionsPath: versionsPath, include: inc, exclude: exc, fromContainerfile: src.FromContainerfile, registry: src.Registry}, nil
 	case "daemonless-github":
 		if src.Org == "" {
 			return nil, fmt.Errorf("provider daemonless-github needs org:")
 		}
 		// Clones land in <repos-dir>/<org>/ so two org sources can't collide.
-		inner := &daemonlessProvider{reposDir: filepath.Join(reposDir, src.Org), versionsPath: versionsPath, fromContainerfile: src.FromContainerfile}
+		inner := &daemonlessProvider{reposDir: filepath.Join(reposDir, src.Org), versionsPath: versionsPath, fromContainerfile: src.FromContainerfile, registry: src.Registry}
 		return &githubProvider{org: src.Org, include: inc, exclude: exc, apps: apps, inner: inner}, nil
 	case "linuxserver-api":
 		p := &linuxserverProvider{apiURL: firstNonEmpty(src.API, "https://api.linuxserver.io/api/v1/images"),

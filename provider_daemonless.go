@@ -22,6 +22,7 @@ type daemonlessProvider struct {
 	// Containerfile (containerfile.go). Off by default: a daemonless repo
 	// without one is not an app.
 	fromContainerfile bool
+	registry          string
 }
 
 // Discover lists the app ids (explicit set or a scan of reposDir), applies the
@@ -65,7 +66,7 @@ func (p *daemonlessProvider) Derive(ref AppRef) (*DerivedApp, error) {
 		if !p.fromContainerfile {
 			return nil, fmt.Errorf("no compose.yaml")
 		}
-		dir, parent, compose, err := containerfileRepo(repo, ref.ID)
+		dir, parent, compose, err := containerfileRepoWithRegistry(repo, ref.ID, p.registry)
 		if err != nil {
 			return nil, err
 		}

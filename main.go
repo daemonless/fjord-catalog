@@ -122,18 +122,29 @@ func main() {
 	versionsPath := flag.String("versions", "", "optional versions JSON; when omitted, versions come from each repo's sbom.json")
 	sourcesPath := flag.String("sources", "sources.yaml", "catalog config (branding + sources); absent -> built-in daemonless default")
 	sourceFilter := flag.String("source", "", "derive only these comma-separated source names from sources.yaml; keep existing <out>/<other>/ dirs if present")
-	dbuildPath := flag.String("dbuild", "", "path to the dbuild checkout (PYTHONPATH) for rendering AppJail bundles; default: <repos-dir>/dbuild if present")
+	dbuildPath := flag.String("dbuild", "", "path to the dbuild checkout (PYTHONPATH) for rendering AppJail bundles; default: <repos-dir>/dbuild or /opt/dbuild if present")
+	overridesDir := flag.String("overrides-dir", "", "optional directory of local *.yaml override files to overlay onto built-in overrides")
 	strict := flag.Bool("strict", false, "fail the build if sources.yaml, any emitted manifest, catalog.json, or referenced icon fails v1 schema validation")
 	verifyTags := flag.Bool("verify-tags", false, "verify OCI image tags exist in their registry via HEAD; drop 404 variants and skip 0-tag apps")
 	maxDropPercent := flag.Int("max-drop-percent", 10, "maximum percentage of previously published apps or bases allowed to disappear before failing (0 or 100 disables)")
 	flag.Parse()
 
 	// AppJail bundles are rendered by dbuild. Use --dbuild, else the sibling
-	// checkout when present; otherwise stay disabled (catalog still builds).
+	// checkout or /opt/dbuild (container image) when present; otherwise stay disabled.
 	appjailDbuildPath = *dbuildPath
 	if appjailDbuildPath == "" {
-		if cand := filepath.Join(*reposDir, "dbuild"); fileExists(filepath.Join(cand, "dbuild", "__main__.py")) {
-			appjailDbuildPath = cand
+		for _, cand := range []string{filepath.Join(*reposDir, "dbuild"), "/opt/dbuild"} {
+			if fileExists(filepath.Join(cand, "dbuild", "__main__.py")) {
+				appjailDbuildPath = cand
+				break
+			}
+		}
+	}
+
+	if *overridesDir != "" {
+		if err := mergeOverridesDir(*overridesDir); err != nil {
+			fmt.Fprintln(os.Stderr, "overrides:", err)
+			os.Exit(1)
 		}
 	}
 
