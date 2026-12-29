@@ -40,7 +40,7 @@ on:
 permissions: { contents: read, pages: write, id-token: write }
 jobs:
   catalog:
-    uses: daemonless/fjord-catalog/.github/workflows/build.yml@main
+    uses: daemonless/fjord-catalog/.github/workflows/build.yml@v1
 ```
 
 Enable GitHub Pages on the repo (Settings → Pages → Source: *GitHub
@@ -50,11 +50,22 @@ in the repo gives it a custom domain. Point fjord at
 `https://<host>/v1/<source>` in Settings → Catalogs.
 
 The workflow's inputs (`sources`, `source`, `out`, `publish`, `builder-ref`,
-`dbuild-ref`, `apps`) are documented in [`.github/workflows/build.yml`](.github/workflows/build.yml).
+`dbuild-ref`, `apps`, `verify-tags`, `max-drop-percent`, `sign`,
+`overrides-dir`) are documented in [`.github/workflows/build.yml`](.github/workflows/build.yml).
 `sources.yaml` may live in a subdirectory (`with: { sources: catalog/sources.yaml }`);
-`CNAME`, `icon.svg` and `static/` are picked up from beside it. The
-daemonless catalog is exactly this: the `catalog/` directory of
-[daemonless/daemonless](https://github.com/daemonless/daemonless).
+`CNAME`, the catalog branding icon declared in `catalog.icon`, and `static/` are
+picked up from beside it. The daemonless catalog is exactly this: the `catalog/`
+directory of [daemonless/daemonless](https://github.com/daemonless/daemonless).
+
+### Self-hosted / Forgejo / Woodpecker CI (container image)
+
+Outside GitHub Actions, run the prebuilt multi-arch container image (which
+bundles `fjord-catalog`, Python, and `dbuild` at `/opt/dbuild`):
+
+```sh
+podman run --rm -v "$PWD:/work" ghcr.io/daemonless/fjord-catalog:v1 \
+  --strict --verify-tags --sources /work/sources.yaml --repos-dir /work/repos --out /work/out/v1
+```
 
 ## What a source needs
 
@@ -92,8 +103,10 @@ is written from the Containerfile:
   installs, with no port to open. List bases and tools under `exclude:`.
 - `VOLUME` → the app's data folders. A path the app writes to but the
   Containerfile doesn't declare is lost when the app is updated.
-- The image is `ghcr.io/<owner of the origin remote>/<repo>` at the
-  config's default variant tag.
+- The image is `<registry>/<repo>` when the source sets `registry:` (for
+  self-hosted Forgejo, Gitea, or GitLab registries), otherwise
+  `ghcr.io/<owner of the origin remote>/<repo>` at the config's default
+  variant tag.
 
 No icon, category or versions: those need a compose and an `sbom.json`.
 
@@ -147,8 +160,9 @@ whose `min_catalog_version` exceeds what they support.
 ## Running locally
 
 ```sh
-go run . --sources sources.yaml --repos-dir repos --out out/v1
-go run . --sources sources.yaml --repos-dir repos --out out/v1 --apps radarr,sonarr   # a few apps
+go run . --strict --sources sources.yaml --repos-dir repos --out out/v1
+go run . --strict --sources sources.yaml --repos-dir repos --out out/v1 --apps radarr,sonarr   # a few apps
+go run . validate sources.yaml out/v1                                                          # offline v1 schema validation
 ```
 
 Flags: `--sources` (default `sources.yaml`; absent = derive `--repos-dir`
@@ -156,8 +170,15 @@ as one unbranded source), `--source` (comma-separated source names to derive,
 keeping existing `<out>/<other>/` dirs if present), `--repos-dir` (where
 clones live / are made), `--out`, `--apps`, `--versions file.json` (override
 sbom-derived versions), `--dbuild` (path to a `dbuild` checkout for rendering
-AppJail bundles; defaults to `<repos-dir>/dbuild` if present). `GITHUB_TOKEN`
-lifts the anonymous API rate limit and lets private repos in.
+AppJail bundles; defaults to `<repos-dir>/dbuild` or `/opt/dbuild` if present),
+`--overrides-dir` (local `*.yaml` overrides directory overlaid onto built-in
+overrides), `--strict` (fail on v1 JSON Schema or icon errors), `--verify-tags`
+(verify OCI image tags exist via registry HEAD requests), and
+`--max-drop-percent` (deletion ratchet against previously published catalogs,
+default `10`). `GITHUB_TOKEN` lifts the anonymous API rate limit and lets
+private repos in.
+
+The canonical v1 JSON Schemas live in [`schemas/v1/`](schemas/v1/).
 
 Providers: `daemonless-github` (list org, skip archived repos and—unless
 `from_containerfile: true`—public repos without a `compose.yaml`, then

@@ -58,6 +58,10 @@ on:
         description: sign published catalog.json and catalogs.json with keyless Sigstore cosign bundles
         type: boolean
         default: false
+      overrides-dir:
+        description: optional path in the caller repo containing local *.yaml override files
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -124,6 +128,9 @@ jobs:
           if [ "${{ inputs.verify-tags }}" = "true" ]; then
             EXTRA_ARGS="$EXTRA_ARGS --verify-tags"
           fi
+          if [ -n "${{ inputs.overrides-dir }}" ]; then
+            EXTRA_ARGS="$EXTRA_ARGS --overrides-dir ${GITHUB_WORKSPACE}/${{ inputs.overrides-dir }}"
+          fi
           (cd .fjord-catalog && go run . \
             --strict \
             $EXTRA_ARGS \
@@ -133,13 +140,31 @@ jobs:
             --dbuild "${GITHUB_WORKSPACE}/.dbuild" \
             --out "${GITHUB_WORKSPACE}/site/${{ inputs.out }}" \
             --apps "${{ inputs.apps }}")
-          # A bundle-less catalog is a regression, not a warning: fail loudly.
-          n=$(grep -l "^  appjail:" "${GITHUB_WORKSPACE}/site/${{ inputs.out }}"/*/manifests/*.yaml | wc -l)
-          echo "manifests with an appjail bundle: $n"
-          [ "$n" -gt 0 ] || { echo "no appjail bundles rendered -- is dbuild working?"; exit 1; }
+          # Only require AppJail bundles when at least one FreeBSD app catalog
+          # was built so Linux-only and bases-only third-party catalogs work cleanly.
+          need_appjail=$(python3 - "${GITHUB_WORKSPACE}/site/${{ inputs.out }}" <<'PY'
+          import glob, json, os, sys
+          root = sys.argv[1]
+          need = False
+          for p in glob.glob(os.path.join(root, "*", "catalog.json")):
+              try:
+                  c = json.load(open(p))
+              except Exception:
+                  continue
+              if c.get("kind", "apps") == "apps" and len(c.get("apps") or []) > 0 and "freebsd" in (c.get("os") or []):
+                  need = True
+                  break
+          print("1" if need else "0")
+          PY
+          )
+          if [ "$need_appjail" = "1" ]; then
+            n=$(grep -l "^  appjail:" "${GITHUB_WORKSPACE}/site/${{ inputs.out }}"/*/manifests/*.yaml 2>/dev/null | wc -l)
+            echo "manifests with an appjail bundle: $n"
+            [ "$n" -gt 0 ] || { echo "no appjail bundles rendered -- is dbuild working?"; exit 1; }
+          fi
           # Caller-provided site extras live next to sources.yaml (or at the
           # repo root): CNAME for a custom domain, static/ for a landing page,
-          # icon.svg as the branding icon sources.yaml refers to.
+          # and whatever branding icon filename each catalog.json declares.
           SRC_DIR="$(dirname "${{ inputs.sources }}")"
           for base in "$SRC_DIR" .; do
             [ -f "$base/CNAME" ] && cp "$base/CNAME" site/ && break
@@ -148,9 +173,12 @@ jobs:
             [ -d "$base/static" ] && cp -R "$base/static/." site/ && break
           done
           for d in site/${{ inputs.out }}/*/; do
-            [ -f "${d%/}/icon.svg" ] && continue
+            [ -f "${d%/}/catalog.json" ] || continue
+            icon_name=$(python3 -c 'import json,sys; i=(json.load(open(sys.argv[1])).get("icon") or "").strip(); print(i if i and "/" not in i and "://" not in i else "")' "${d%/}/catalog.json")
+            [ -n "$icon_name" ] || continue
+            [ -f "${d%/}/$icon_name" ] && continue
             for base in "$SRC_DIR" .; do
-              [ -f "$base/icon.svg" ] && cp "$base/icon.svg" "${d%/}/icon.svg" && break
+              [ -f "$base/$icon_name" ] && cp "$base/$icon_name" "${d%/}/$icon_name" && break
             done
           done
           if [ "${{ inputs.sign }}" = "true" ]; then
