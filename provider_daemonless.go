@@ -100,13 +100,28 @@ func catalogEntryFor(d *derived, id string) catEntry {
 	if len(vs) == 0 && xf.Info.Class != "stack" {
 		vs = append(vs, catVariant{ID: "latest", Label: "Latest", Default: true, Image: base + ":latest"})
 	}
+	var hwSummary *catHardware
+	if xf.Hardware != nil && xf.Hardware.GPU != nil {
+		hwSummary = &catHardware{
+			GPU: &catGPU{
+				Mode:    xf.Hardware.GPU.Mode,
+				API:     xf.Hardware.GPU.API,
+				Vendors: xf.Hardware.GPU.Vendors,
+				Reason:  xf.Hardware.GPU.Reason,
+			},
+		}
+	}
 	return catEntry{
 		ID:                xf.Info.ID,
 		Name:              xf.Info.Name,
 		Category:          xf.Info.Category,
 		Class:             xf.Info.Class,
+		ServiceCount:      d.serviceCount,
 		Icon:              xf.Info.Icon,
 		Description:       xf.Info.Description,
+		License:           d.license,
+		RepositoryURL:     d.repoURL,
+		Tags:              d.tags,
 		UpstreamURL:       xf.Info.UpstreamURL,
 		WebURL:            xf.Info.WebURL,
 		Image:             base,
@@ -117,6 +132,7 @@ func catalogEntryFor(d *derived, id string) catEntry {
 		Parts:             d.parts,
 		OS:                d.os,
 		Requires:          xf.Requires,
+		Hardware:          hwSummary,
 		MinCatalogVersion: xf.MinCatalogVersion,
 	}
 }

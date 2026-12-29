@@ -60,12 +60,14 @@ func deriveStackManifest(composeBytes []byte, xd xDaemonless, cfg imageConfig, r
 	firstRepo, ownRepo := "", ""
 	reposDir := filepath.Dir(repoDir)
 	var imgNodes []*yaml.Node
+	serviceCount := 0
 	if services := mapGet(root, "services"); services != nil {
 		for i := 1; i < len(services.Content); i += 2 {
 			svc := services.Content[i]
 			if svc.Kind != yaml.MappingNode {
 				continue
 			}
+			serviceCount++
 			if vols := mapGet(svc, "volumes"); vols != nil && vols.Kind == yaml.SequenceNode {
 				for _, v := range vols.Content {
 					if host, _, ok := strings.Cut(v.Value, ":/"); ok {
@@ -165,6 +167,8 @@ func deriveStackManifest(composeBytes []byte, xd xDaemonless, cfg imageConfig, r
 		switch {
 		case tagVarRepo[name] != "":
 			typ, imgRepo = "image_tag", tagVarRepo[name]
+		case name == "WEB_PORT":
+			typ = "port"
 		case isSecret(name) && !isBoolDefault(def):
 			typ = "secret"
 		case pathVar[name] || strings.Contains(scanText, "${"+name+"}:/"):
@@ -231,6 +235,7 @@ func deriveStackManifest(composeBytes []byte, xd xDaemonless, cfg imageConfig, r
 		Provides:          xd.Provides,
 		Requires:          reqs,
 		Hardware:          hw,
+		Resources:         cleanResources(xd.Resources),
 		MinCatalogVersion: minCatalogVersion(xd.Fjord.MinCatalogVersion, reqs, hw),
 		Info: info{
 			ID:          id,
@@ -257,7 +262,7 @@ func deriveStackManifest(composeBytes []byte, xd xDaemonless, cfg imageConfig, r
 	// public service explicitly declares ports: the compose is the source of
 	// truth (a CIT test compose may use a different port, e.g. netbox 18080).
 	setWebEndpoint(&xf, cfg, repoDir)
-	if !hasVar(xf.Variables, "WEB_PORT") {
+	if xf.Info.WebPort == "" || !hasVar(xf.Variables, "WEB_PORT") {
 		if pub := stackPublishedPort(root, xd.Networking); pub != "" {
 			xf.Info.WebPort = pub
 		}
@@ -265,6 +270,10 @@ func deriveStackManifest(composeBytes []byte, xd xDaemonless, cfg imageConfig, r
 	if webDisabled || webPort != "" || webHTTPS != nil {
 		applyComposeWeb(&xf, webPort, webDisabled, webHTTPS)
 	}
+	if xf.Info.WebPort != "" {
+		xf.Info.WebContainerPort = stackWebContainerPort(root, xd.Networking, webPort, cfg.Cit.Port)
+	}
+	xf.Health = deriveHealth(cfg, xf.Info.WebPort != "")
 	if cs, err := renderChoices(repoDir); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: %s: choices skipped: %v\n", id, err)
 	} else if len(cs) > 0 {
@@ -305,7 +314,23 @@ func deriveStackManifest(composeBytes []byte, xd xDaemonless, cfg imageConfig, r
 	if err != nil {
 		return nil, err
 	}
-	return &derived{manifestYAML: out, xf: xf, arches: archesOf(cfg), os: appOS, parts: parts, logoSrc: logoSrc, imageRepo: imageRepo}, nil
+	lic := resolveRepoLicense(repoDir, xd.License)
+	if lic == "" && len(parts) > 0 {
+		lic = resolveRepoLicense(filepath.Join(reposDir, parts[0].ID), "")
+	}
+	return &derived{
+		manifestYAML: out,
+		xf:           xf,
+		arches:       archesOf(cfg),
+		os:           appOS,
+		parts:        parts,
+		logoSrc:      logoSrc,
+		imageRepo:    imageRepo,
+		serviceCount: serviceCount,
+		license:      lic,
+		repoURL:      resolveRepoURL(repoDir, xd.RepoURL),
+		tags:         cleanTags(xd.Tags),
+	}, nil
 }
 
 // readStackPart inspects the sibling repo for a service's image and returns a
@@ -445,6 +470,69 @@ func splitPortColons(s string) []string {
 	return parts
 }
 
+func parseContainerPort(item *yaml.Node) int {
+	var raw string
+	switch item.Kind {
+	case yaml.MappingNode:
+		if tgt := mapGet(item, "target"); tgt != nil && tgt.Kind == yaml.ScalarNode {
+			raw = strings.TrimSpace(tgt.Value)
+		}
+	case yaml.ScalarNode:
+		s := strings.TrimSpace(item.Value)
+		if idx := strings.IndexByte(s, '/'); idx >= 0 {
+			s = s[:idx]
+		}
+		parts := splitPortColons(s)
+		switch len(parts) {
+		case 1:
+			raw = parts[0]
+		case 2:
+			raw = parts[1]
+		case 3:
+			raw = parts[2]
+		}
+	}
+	return parsePortInt(raw)
+}
+
+func stackWebContainerPort(root *yaml.Node, networking map[string]string, explicitWebPort string, citPort int) int {
+	if p := parsePortInt(explicitWebPort); p > 0 {
+		return p
+	}
+	services := mapGet(root, "services")
+	if services != nil && services.Kind == yaml.MappingNode {
+		firstAny := 0
+		for i := 0; i+1 < len(services.Content); i += 2 {
+			name := services.Content[i].Value
+			svc := services.Content[i+1]
+			if svc.Kind != yaml.MappingNode {
+				continue
+			}
+			ports := mapGet(svc, "ports")
+			if ports == nil || ports.Kind != yaml.SequenceNode || len(ports.Content) == 0 {
+				continue
+			}
+			p := parseContainerPort(ports.Content[0])
+			if p == 0 {
+				continue
+			}
+			if networking[name] == "default" {
+				return p
+			}
+			if firstAny == 0 {
+				firstAny = p
+			}
+		}
+		if firstAny > 0 {
+			return firstAny
+		}
+	}
+	if citPort > 0 && citPort <= 65535 {
+		return citPort
+	}
+	return 0
+}
+
 // parseExampleEnv reads uncommented KEY=VALUE lines from an example.env.
 // Missing file -> empty map.
 func parseExampleEnv(path string) map[string]string {
@@ -459,7 +547,11 @@ func parseExampleEnv(path string) map[string]string {
 			continue
 		}
 		if eq := strings.IndexByte(line, '='); eq > 0 {
-			out[strings.TrimSpace(line[:eq])] = strings.TrimSpace(line[eq+1:])
+			val := strings.TrimSpace(line[eq+1:])
+			if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
+				val = val[1 : len(val)-1]
+			}
+			out[strings.TrimSpace(line[:eq])] = val
 		}
 	}
 	return out

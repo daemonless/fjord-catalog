@@ -28,6 +28,7 @@
             "upstream_url": { "type": "string" },
             "web_url": { "type": "string" },
             "web_port": { "type": "string" },
+            "web_container_port": { "type": "integer", "minimum": 1, "maximum": 65535 },
             "web_https": { "type": "boolean" },
             "own_origin": { "type": "boolean" },
             "name_env": {
@@ -109,6 +110,9 @@
               },
               "level": { "type": "string", "enum": ["primary", "options", "advanced"] },
               "description": { "type": "string" },
+              "hint": { "type": "string" },
+              "placeholder": { "type": "string" },
+              "workload_profile": { "type": "string", "enum": ["database", "media", "cache", "config"] },
               "zfs_properties": {
                 "type": "object",
                 "additionalProperties": { "type": "string" }
@@ -176,6 +180,26 @@
                 }
               }
             }
+          }
+        },
+        "health": {
+          "type": "object",
+          "required": ["type", "port"],
+          "properties": {
+            "type": { "type": "string", "enum": ["http", "tcp"] },
+            "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+            "path": { "type": "string" },
+            "https": { "type": "boolean" },
+            "startup_seconds": { "type": "integer", "minimum": 1 }
+          }
+        },
+        "resources": {
+          "type": "object",
+          "properties": {
+            "min_memory": { "type": "string" },
+            "recommended_memory": { "type": "string" },
+            "min_cpus": { "type": "integer", "minimum": 1 },
+            "shm_size": { "type": "string" }
           }
         },
         "hostnames": {

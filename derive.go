@@ -24,20 +24,23 @@ import (
 // generate: false = a secret only its owner has (a tunnel token): fjord makes
 // required secrets up unless told so.
 type docEntry struct {
-	Desc        string
-	Optional    bool
-	Level       string
-	PublicURL   bool
-	Needs       string // public_url: domain -> "domain"
-	BehindProxy string
-	Given       bool
-	Format      string
-	Type        string
-	On          string
-	Off         string
-	Min         *int
-	Max         *int
-	Options     []varOption
+	Desc            string
+	Hint            string
+	Placeholder     string
+	WorkloadProfile string
+	Optional        bool
+	Level           string
+	PublicURL       bool
+	Needs           string // public_url: domain -> "domain"
+	BehindProxy     string
+	Given           bool
+	Format          string
+	Type            string
+	On              string
+	Off             string
+	Min             *int
+	Max             *int
+	Options         []varOption
 }
 
 type varOption struct {
@@ -73,10 +76,11 @@ func (o varOption) MarshalYAML() (any, error) {
 }
 
 var (
-	validLevels   = map[string]bool{"primary": true, "options": true, "advanced": true}
-	validTypes    = map[string]bool{"string": true, "port": true, "path": true, "zfs_dataset": true, "secret": true, "image_tag": true, "public_url": true, "bool": true, "int": true, "choice": true, "size": true}
-	validFormats  = map[string]bool{"hex": true, "base64": true, "password": true}
-	sizeDefaultRe = regexp.MustCompile(`^[1-9][0-9]*[kmgtKMGT][bB]?$`)
+	validLevels           = map[string]bool{"primary": true, "options": true, "advanced": true}
+	validTypes            = map[string]bool{"string": true, "port": true, "path": true, "zfs_dataset": true, "secret": true, "image_tag": true, "public_url": true, "bool": true, "int": true, "choice": true, "size": true}
+	validFormats          = map[string]bool{"hex": true, "base64": true, "password": true}
+	validWorkloadProfiles = map[string]bool{"database": true, "media": true, "cache": true, "config": true}
+	sizeDefaultRe         = regexp.MustCompile(`^[1-9][0-9]*[kmgtKMGT][bB]?$`)
 )
 
 type volDoc = docEntry
@@ -87,19 +91,22 @@ func (v *docEntry) UnmarshalYAML(n *yaml.Node) error {
 		return nil
 	}
 	var m struct {
-		Desc        string       `yaml:"desc"`
-		Optional    bool         `yaml:"optional"`
-		Level       string       `yaml:"level"`
-		PublicURL   publicURLDoc `yaml:"public_url"`
-		BehindProxy string       `yaml:"behind_proxy"`
-		Generate    *bool        `yaml:"generate"`
-		Format      string       `yaml:"format"`
-		Type        string       `yaml:"type"`
-		On          string       `yaml:"on"`
-		Off         string       `yaml:"off"`
-		Min         *int         `yaml:"min"`
-		Max         *int         `yaml:"max"`
-		Options     []varOption  `yaml:"options"`
+		Desc            string       `yaml:"desc"`
+		Hint            string       `yaml:"hint"`
+		Placeholder     string       `yaml:"placeholder"`
+		WorkloadProfile string       `yaml:"workload_profile"`
+		Optional        bool         `yaml:"optional"`
+		Level           string       `yaml:"level"`
+		PublicURL       publicURLDoc `yaml:"public_url"`
+		BehindProxy     string       `yaml:"behind_proxy"`
+		Generate        *bool        `yaml:"generate"`
+		Format          string       `yaml:"format"`
+		Type            string       `yaml:"type"`
+		On              string       `yaml:"on"`
+		Off             string       `yaml:"off"`
+		Min             *int         `yaml:"min"`
+		Max             *int         `yaml:"max"`
+		Options         []varOption  `yaml:"options"`
 	}
 	if err := n.Decode(&m); err != nil {
 		return err
@@ -113,7 +120,11 @@ func (v *docEntry) UnmarshalYAML(n *yaml.Node) error {
 	if m.Format != "" && !validFormats[m.Format] {
 		return fmt.Errorf("format %q: want hex, base64, or password", m.Format)
 	}
-	v.Desc, v.Optional, v.Level = m.Desc, m.Optional, m.Level
+	if m.WorkloadProfile != "" && !validWorkloadProfiles[m.WorkloadProfile] {
+		return fmt.Errorf("workload_profile %q: want database, media, cache, or config", m.WorkloadProfile)
+	}
+	v.Desc, v.Hint, v.Placeholder, v.WorkloadProfile = m.Desc, m.Hint, m.Placeholder, m.WorkloadProfile
+	v.Optional, v.Level = m.Optional, m.Level
 	v.PublicURL, v.Needs, v.BehindProxy = m.PublicURL.on, m.PublicURL.needs, m.BehindProxy
 	v.Given = m.Generate != nil && !*m.Generate
 	v.Format = m.Format
@@ -143,17 +154,20 @@ func (p *publicURLDoc) UnmarshalYAML(n *yaml.Node) error {
 // (parseDocs) because their shapes vary wildly across repos and a strict typed
 // parse of docs would fail the whole app.
 type xDaemonless struct {
-	Title       string `yaml:"title"`
-	Icon        string `yaml:"icon"`
-	Category    string `yaml:"category"`
-	Description string `yaml:"description"`
-	UpstreamURL string `yaml:"upstream_url"`
-	WebURL      string `yaml:"web_url"`
-	Class       string `yaml:"class"`
-	PartOf      string `yaml:"part_of"`
-	Type        string `yaml:"type"` // "stack" = authored multi-service compose
-	OwnOrigin   bool   `yaml:"own_origin"`
-	Deprecated  any    `yaml:"deprecated"`
+	Title       string   `yaml:"title"`
+	Icon        string   `yaml:"icon"`
+	Category    string   `yaml:"category"`
+	Description string   `yaml:"description"`
+	License     string   `yaml:"license"`
+	RepoURL     string   `yaml:"repo_url"`
+	Tags        []string `yaml:"tags"`
+	UpstreamURL string   `yaml:"upstream_url"`
+	WebURL      string   `yaml:"web_url"`
+	Class       string   `yaml:"class"`
+	PartOf      string   `yaml:"part_of"`
+	Type        string   `yaml:"type"` // "stack" = authored multi-service compose
+	OwnOrigin   bool     `yaml:"own_origin"`
+	Deprecated  any      `yaml:"deprecated"`
 	// Fjord holds opt-in Fjord-specific metadata (such as install wizard notes)
 	// kept separate from README-oriented x-daemonless.notes.
 	Fjord struct {
@@ -177,6 +191,9 @@ type xDaemonless struct {
 	// Hardware declares optional or required host device intent (for example
 	// hardware.gpu render nodes), carried through to x-fjord.hardware.
 	Hardware *hardware `yaml:"hardware"`
+	// Resources declares optional memory/CPU hints for consumers (Sylve rctl,
+	// pre-install warnings), carried through to x-fjord.resources.
+	Resources *xfResources `yaml:"resources"`
 	// Login, WebPort, and WebHTTPS declare compose-first login credentials and
 	// web endpoint overrides directly in compose.yaml.
 	Login    *composeLogin `yaml:"login"`
@@ -231,6 +248,7 @@ type imageConfig struct {
 		Port   int    `yaml:"port"`
 		Health string `yaml:"health"`
 		Https  bool   `yaml:"https"`
+		Wait   int    `yaml:"wait"`
 	} `yaml:"cit"`
 	Build struct {
 		Architectures []string `yaml:"architectures"`
@@ -258,6 +276,9 @@ type hostPerms struct {
 type variable struct {
 	Name            string      `yaml:"name"`
 	Label           string      `yaml:"label,omitempty"`
+	Hint            string      `yaml:"hint,omitempty"`
+	Placeholder     string      `yaml:"placeholder,omitempty"`
+	WorkloadProfile string      `yaml:"workload_profile,omitempty"`
 	Type            string      `yaml:"type"`
 	Default         string      `yaml:"default"`
 	Optional        bool        `yaml:"optional,omitempty"`
@@ -280,6 +301,9 @@ func isBoolDefault(s string) bool {
 }
 
 func applyDocType(v *variable, d docEntry) {
+	v.Hint = d.Hint
+	v.Placeholder = d.Placeholder
+	v.WorkloadProfile = d.WorkloadProfile
 	v.BehindProxy = d.BehindProxy
 	if d.PublicURL {
 		v.Type = "public_url"
@@ -327,23 +351,39 @@ type variant struct {
 }
 
 type info struct {
-	ID           string   `yaml:"id"`
-	Name         string   `yaml:"name"`
-	Description  string   `yaml:"description,omitempty"`
-	Notes        string   `yaml:"notes,omitempty"`
-	Category     string   `yaml:"category,omitempty"`
-	Class        string   `yaml:"class"`
-	Icon         string   `yaml:"icon,omitempty"`
-	WebPort      string   `yaml:"web_port,omitempty"`
-	WebHTTPS     bool     `yaml:"web_https,omitempty"`
-	OwnOrigin    bool     `yaml:"own_origin,omitempty"`
-	UpstreamURL  string   `yaml:"upstream_url,omitempty"`
-	WebURL       string   `yaml:"web_url,omitempty"`
-	Version      string   `yaml:"version,omitempty"`
-	OnlyForArchs []string `yaml:"only_for_archs,omitempty"`
+	ID               string   `yaml:"id"`
+	Name             string   `yaml:"name"`
+	Description      string   `yaml:"description,omitempty"`
+	Notes            string   `yaml:"notes,omitempty"`
+	Category         string   `yaml:"category,omitempty"`
+	Class            string   `yaml:"class"`
+	Icon             string   `yaml:"icon,omitempty"`
+	WebPort          string   `yaml:"web_port,omitempty"`
+	WebContainerPort int      `yaml:"web_container_port,omitempty"`
+	WebHTTPS         bool     `yaml:"web_https,omitempty"`
+	OwnOrigin        bool     `yaml:"own_origin,omitempty"`
+	UpstreamURL      string   `yaml:"upstream_url,omitempty"`
+	WebURL           string   `yaml:"web_url,omitempty"`
+	Version          string   `yaml:"version,omitempty"`
+	OnlyForArchs     []string `yaml:"only_for_archs,omitempty"`
 	// NameEnv is x-daemonless.name_env: what fjord fills with the app's
 	// names when a names provider gives it some.
 	NameEnv map[string]string `yaml:"name_env,omitempty"`
+}
+
+type xfHealth struct {
+	Type           string `yaml:"type"`
+	Port           int    `yaml:"port"`
+	Path           string `yaml:"path,omitempty"`
+	HTTPS          bool   `yaml:"https,omitempty"`
+	StartupSeconds int    `yaml:"startup_seconds,omitempty"`
+}
+
+type xfResources struct {
+	MinMemory         string `yaml:"min_memory,omitempty"`
+	RecommendedMemory string `yaml:"recommended_memory,omitempty"`
+	MinCPUs           int    `yaml:"min_cpus,omitempty"`
+	ShmSize           string `yaml:"shm_size,omitempty"`
 }
 
 type xFjord struct {
@@ -369,6 +409,10 @@ type xFjord struct {
 	Requires []string `yaml:"requires,omitempty"`
 	// Hardware is x-daemonless.hardware, normalized.
 	Hardware *hardware `yaml:"hardware,omitempty"`
+	// Health is the structured readiness probe derived from cit.*.
+	Health *xfHealth `yaml:"health,omitempty"`
+	// Resources is x-daemonless.resources, normalized.
+	Resources *xfResources `yaml:"resources,omitempty"`
 	// MinCatalogVersion is the minimum fjord catalog schema version required
 	// to consume this manifest (omitted when 0.1).
 	MinCatalogVersion string `yaml:"min_catalog_version,omitempty"`
@@ -611,6 +655,124 @@ type derived struct {
 	parts        []catPart // stack parts (repos with class: part)
 	logoSrc      string
 	imageRepo    string // the service image without its tag, e.g. ghcr.io/x/radarr
+	serviceCount int
+	license      string
+	repoURL      string
+	tags         []string
+}
+
+var (
+	ociLicenseLabelRe = regexp.MustCompile(`org\.opencontainers\.image\.licenses="([^"]+)"`)
+	ociSourceLabelRe  = regexp.MustCompile(`org\.opencontainers\.image\.source="([^"]+)"`)
+)
+
+func resolveRepoLicense(repoDir, explicit string) string {
+	s := strings.TrimSpace(explicit)
+	if s != "" && !strings.EqualFold(s, "UNKNOWN") && !strings.Contains(s, "{{") {
+		return s
+	}
+	for _, name := range []string{"Containerfile", "Containerfile.pkg", "Containerfile.j2", "Containerfile.pkg.j2"} {
+		b, err := os.ReadFile(filepath.Join(repoDir, name))
+		if err != nil {
+			continue
+		}
+		if m := ociLicenseLabelRe.FindSubmatch(b); m != nil {
+			cand := strings.TrimSpace(string(m[1]))
+			if cand != "" && !strings.EqualFold(cand, "UNKNOWN") && !strings.Contains(cand, "{{") {
+				return cand
+			}
+		}
+	}
+	return ""
+}
+
+func resolveRepoURL(repoDir, explicit string) string {
+	if s := strings.TrimSpace(explicit); s != "" {
+		return s
+	}
+	for _, name := range []string{"Containerfile", "Containerfile.pkg", "Containerfile.j2", "Containerfile.pkg.j2"} {
+		b, err := os.ReadFile(filepath.Join(repoDir, name))
+		if err != nil {
+			continue
+		}
+		if m := ociSourceLabelRe.FindSubmatch(b); m != nil {
+			if cand := strings.TrimSpace(string(m[1])); cand != "" && !strings.Contains(cand, "{{") {
+				return cand
+			}
+		}
+	}
+	return ""
+}
+
+func cleanTags(tags []string) []string {
+	if len(tags) == 0 {
+		return nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, t := range tags {
+		t = strings.ToLower(strings.TrimSpace(t))
+		if t == "" || seen[t] {
+			continue
+		}
+		seen[t] = true
+		out = append(out, t)
+	}
+	return out
+}
+
+func cleanResources(r *xfResources) *xfResources {
+	if r == nil {
+		return nil
+	}
+	out := xfResources{
+		MinMemory:         strings.TrimSpace(r.MinMemory),
+		RecommendedMemory: strings.TrimSpace(r.RecommendedMemory),
+		MinCPUs:           r.MinCPUs,
+		ShmSize:           strings.TrimSpace(r.ShmSize),
+	}
+	if out.MinCPUs < 0 {
+		out.MinCPUs = 0
+	}
+	if out.MinMemory == "" && out.RecommendedMemory == "" && out.MinCPUs == 0 && out.ShmSize == "" {
+		return nil
+	}
+	return &out
+}
+
+func deriveHealth(cfg imageConfig, hasWeb bool) *xfHealth {
+	if cfg.Cit.Port <= 0 || cfg.Cit.Port > 65535 {
+		return nil
+	}
+	mode := strings.ToLower(strings.TrimSpace(cfg.Cit.Mode))
+	switch mode {
+	case "shell", "command", "none":
+		return nil
+	}
+	h := &xfHealth{Port: cfg.Cit.Port}
+	if cfg.Cit.Wait > 0 {
+		h.StartupSeconds = cfg.Cit.Wait
+	}
+	if mode == "port" && cfg.Cit.Health == "" && !cfg.Cit.Https {
+		h.Type = "tcp"
+		return h
+	}
+	if mode == "health" || mode == "screenshot" || cfg.Cit.Health != "" || cfg.Cit.Https || hasWeb {
+		h.Type = "http"
+		h.Path = firstNonEmpty(strings.TrimSpace(cfg.Cit.Health), "/")
+		h.HTTPS = cfg.Cit.Https
+		return h
+	}
+	h.Type = "tcp"
+	return h
+}
+
+func parsePortInt(s string) int {
+	n, err := strconv.Atoi(strings.TrimSpace(s))
+	if err != nil || n < 1 || n > 65535 {
+		return 0
+	}
+	return n
 }
 
 // setWebEndpoint stamps info.web_port/web_https from the image's cit config --
@@ -778,6 +940,7 @@ func deriveManifest(composeBytes, configBytes []byte, repoDir, id string, av *ap
 	var vars []variable
 
 	// ports -> WEB_PORT / PORT_<c>
+	matchedWebContPort := 0
 	if ports := mapGet(svcNode, "ports"); ports != nil && ports.Kind == yaml.SequenceNode {
 		for i, item := range ports.Content {
 			// Only short-form scalar ports ("15630:15630") are variabilized.
@@ -805,6 +968,9 @@ func deriveManifest(composeBytes, configBytes []byte, repoDir, id string, av *ap
 			}
 			if (webContainerPort != "" && num == webContainerPort) || (webContainerPort == "" && i == 0) {
 				name = "WEB_PORT"
+				if matchedWebContPort == 0 {
+					matchedWebContPort = parsePortInt(num)
+				}
 			}
 			label := "Port"
 			if d, ok := portDocs[cont]; ok { // docs keyed "67/udp"
@@ -876,6 +1042,9 @@ func deriveManifest(composeBytes, configBytes []byte, repoDir, id string, av *ap
 			used[v.Name] = true
 			if d, ok := volDocs[cont]; ok {
 				v.Label = d.Desc
+				v.Hint = d.Hint
+				v.Placeholder = d.Placeholder
+				v.WorkloadProfile = d.WorkloadProfile
 				v.Optional = d.Optional
 				v.Level = d.Level
 			}
@@ -966,6 +1135,7 @@ func deriveManifest(composeBytes, configBytes []byte, repoDir, id string, av *ap
 		Provides:          xd.Provides,
 		Requires:          reqs,
 		Hardware:          hw,
+		Resources:         cleanResources(xd.Resources),
 		MinCatalogVersion: minCatalogVersion(xd.Fjord.MinCatalogVersion, reqs, hw),
 		Info: info{
 			// The id is the repo dir: it names the manifest + icon files and is
@@ -991,6 +1161,14 @@ func deriveManifest(composeBytes, configBytes []byte, repoDir, id string, av *ap
 	if webDisabled || webPort != "" || webHTTPS != nil {
 		applyComposeWeb(&xf, webPort, webDisabled, webHTTPS)
 	}
+	if xf.Info.WebPort != "" {
+		if matchedWebContPort > 0 {
+			xf.Info.WebContainerPort = matchedWebContPort
+		} else if p := parsePortInt(webContainerPort); p > 0 {
+			xf.Info.WebContainerPort = p
+		}
+	}
+	xf.Health = deriveHealth(cfg, xf.Info.WebPort != "")
 	if cs, err := renderChoices(repoDir); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: %s: choices skipped: %v\n", id, err)
 	} else if len(cs) > 0 {
@@ -1034,7 +1212,18 @@ func deriveManifest(composeBytes, configBytes []byte, repoDir, id string, av *ap
 	if err != nil {
 		return nil, err
 	}
-	return &derived{manifestYAML: out, xf: xf, arches: archesOf(cfg), os: osOf(repoDir), logoSrc: logoSrc, imageRepo: imageRepo}, nil
+	return &derived{
+		manifestYAML: out,
+		xf:           xf,
+		arches:       archesOf(cfg),
+		os:           osOf(repoDir),
+		logoSrc:      logoSrc,
+		imageRepo:    imageRepo,
+		serviceCount: 1,
+		license:      resolveRepoLicense(repoDir, xd.License),
+		repoURL:      resolveRepoURL(repoDir, xd.RepoURL),
+		tags:         cleanTags(xd.Tags),
+	}, nil
 }
 
 // osOf is ["freebsd", "linux"] for a repo with a Containerfile.linux: dbuild's

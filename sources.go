@@ -85,16 +85,19 @@ func (b *BasesFiles) UnmarshalYAML(unmarshal func(any) error) error {
 // persistent jails or containers. Versions/tags are queried live from the
 // registry by consumers rather than hardcoded here.
 type BaseEntry struct {
-	ID          string   `yaml:"id" json:"id"`
-	Name        string   `yaml:"name" json:"name"`
-	Group       string   `yaml:"group,omitempty" json:"group,omitempty"`
-	Repo        string   `yaml:"repo" json:"repo"`
-	Description string   `yaml:"description,omitempty" json:"description,omitempty"`
-	Recommended bool     `yaml:"recommended,omitempty" json:"recommended,omitempty"`
-	DefaultTag  string   `yaml:"default_tag,omitempty" json:"default_tag,omitempty"`
-	Tags        []string `yaml:"tags,omitempty" json:"tags,omitempty"`
-	OS          []string `yaml:"os,omitempty" json:"os,omitempty"`
-	KeepAlive   bool     `yaml:"keep_alive,omitempty" json:"keep_alive,omitempty"`
+	ID            string   `yaml:"id" json:"id"`
+	Name          string   `yaml:"name" json:"name"`
+	Group         string   `yaml:"group,omitempty" json:"group,omitempty"`
+	Repo          string   `yaml:"repo" json:"repo"`
+	Description   string   `yaml:"description,omitempty" json:"description,omitempty"`
+	Recommended   bool     `yaml:"recommended,omitempty" json:"recommended,omitempty"`
+	DefaultTag    string   `yaml:"default_tag,omitempty" json:"default_tag,omitempty"`
+	Tags          []string `yaml:"tags,omitempty" json:"tags,omitempty"`
+	OS            []string `yaml:"os,omitempty" json:"os,omitempty"`
+	Architectures []string `yaml:"architectures,omitempty" json:"architectures,omitempty"`
+	Init          string   `yaml:"init,omitempty" json:"init,omitempty"`
+	Shell         string   `yaml:"shell,omitempty" json:"shell,omitempty"`
+	KeepAlive     bool     `yaml:"keep_alive,omitempty" json:"keep_alive,omitempty"`
 }
 
 type basesOnlyProvider struct{}
