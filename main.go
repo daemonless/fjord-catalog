@@ -34,19 +34,34 @@ type catPart struct {
 	Image string `json:"image"`
 }
 
+type catGPU struct {
+	Mode    string   `json:"mode,omitempty"`
+	API     []string `json:"api,omitempty"`
+	Vendors []string `json:"vendors,omitempty"`
+	Reason  string   `json:"reason,omitempty"`
+}
+
+type catHardware struct {
+	GPU *catGPU `json:"gpu,omitempty"`
+}
+
 type catEntry struct {
-	ID             string `json:"id"`
-	Name           string `json:"name"`
-	Category       string `json:"category"`
-	Class          string `json:"class"`
-	Icon           string `json:"icon"`
-	Description    string `json:"description,omitempty"`
-	UpstreamURL    string `json:"upstream_url,omitempty"`
-	WebURL         string `json:"web_url,omitempty"`
-	Image          string `json:"image,omitempty"`
-	ManifestURL    string `json:"manifest_url"`
-	ManifestSHA256 string `json:"manifest_sha256,omitempty"`
-	Version        string `json:"version,omitempty"`
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	Category       string   `json:"category"`
+	Class          string   `json:"class"`
+	ServiceCount   int      `json:"service_count,omitempty"`
+	Icon           string   `json:"icon"`
+	Description    string   `json:"description,omitempty"`
+	License        string   `json:"license,omitempty"`
+	RepositoryURL  string   `json:"repository_url,omitempty"`
+	Tags           []string `json:"tags,omitempty"`
+	UpstreamURL    string   `json:"upstream_url,omitempty"`
+	WebURL         string   `json:"web_url,omitempty"`
+	Image          string   `json:"image,omitempty"`
+	ManifestURL    string   `json:"manifest_url"`
+	ManifestSHA256 string   `json:"manifest_sha256,omitempty"`
+	Version        string   `json:"version,omitempty"`
 	// Architectures the image is built for, in Go/OCI spelling (amd64,
 	// arm64), from the repo's .daemonless/config.yaml `build.architectures`
 	// (absent = amd64 only, dbuild's default). fjord hides or flags apps the
@@ -61,6 +76,9 @@ type catEntry struct {
 	// "linuxulator"), allowing consumers to gate or filter entries before
 	// fetching the full manifest.
 	Requires []string `json:"requires,omitempty"`
+	// Hardware summarizes host device intent (such as optional or required GPU
+	// passthrough) for store cards and filters before fetching the manifest.
+	Hardware *catHardware `json:"hardware,omitempty"`
 	// MinCatalogVersion is the minimum fjord catalog schema version required
 	// by this entry (omitted when 0.1).
 	MinCatalogVersion string `json:"min_catalog_version,omitempty"`

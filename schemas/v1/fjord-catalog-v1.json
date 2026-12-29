@@ -42,6 +42,12 @@
             "type": "array",
             "items": { "type": "string" }
           },
+          "architectures": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "init": { "type": "string", "enum": ["rcd", "exec", "none"] },
+          "shell": { "type": "string" },
           "keep_alive": { "type": "boolean" }
         }
       }
@@ -57,7 +63,14 @@
           "description": { "type": "string" },
           "category": { "type": "string" },
           "class": { "type": "string", "enum": ["service", "stack", "part", "agent", "cli", "gui"] },
+          "service_count": { "type": "integer", "minimum": 1 },
           "icon": { "type": "string" },
+          "license": { "type": "string" },
+          "repository_url": { "type": "string" },
+          "tags": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
           "upstream_url": { "type": "string" },
           "web_url": { "type": "string" },
           "image": { "type": "string" },
@@ -80,6 +93,26 @@
           "requires": {
             "type": "array",
             "items": { "type": "string", "minLength": 1 }
+          },
+          "hardware": {
+            "type": "object",
+            "properties": {
+              "gpu": {
+                "type": "object",
+                "properties": {
+                  "mode": { "type": "string", "enum": ["optional", "required"] },
+                  "api": {
+                    "type": "array",
+                    "items": { "type": "string" }
+                  },
+                  "vendors": {
+                    "type": "array",
+                    "items": { "type": "string" }
+                  },
+                  "reason": { "type": "string" }
+                }
+              }
+            }
           },
           "min_catalog_version": {
             "type": "string",
