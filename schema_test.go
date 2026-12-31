@@ -26,7 +26,7 @@ x-fjord:
   hardware:
     gpu:
       mode: optional
-      api: [vaapi]
+      api: [vaapi, opengl]
       vendors: [intel, amd]
       future_ext_field: allowed-in-v1
   variables:

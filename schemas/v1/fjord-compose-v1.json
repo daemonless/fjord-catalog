@@ -162,7 +162,7 @@
                 "mode": { "type": "string", "enum": ["optional", "required"] },
                 "api": {
                   "type": "array",
-                  "items": { "type": "string", "enum": ["vaapi", "opencl", "openvino", "vulkan", "cuda"] }
+                  "items": { "type": "string", "enum": ["vaapi", "opencl", "openvino", "vulkan", "opengl", "cuda"] }
                 },
                 "vendors": {
                   "type": "array",
